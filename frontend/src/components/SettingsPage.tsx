@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { CheckCircle2, Cloud, Github, KeyRound, Save } from 'lucide-react';
+import { CheckCircle2, Cloud, Github, KeyRound, RefreshCw, Save } from 'lucide-react';
 import {
   api,
   getAccessToken,
@@ -8,7 +8,7 @@ import {
   setBackendConnection,
 } from '../api/client';
 import { getGithubIntegration, setGithubIntegration } from '../serverless/store';
-import type { AppSettings } from '../../../shared/types';
+import { GEMINI_MODEL_OPTIONS, type AppSettings, type GeminiModelOption } from '../../../shared/types';
 
 interface SettingsPageProps {
   settings: AppSettings | null;
@@ -28,7 +28,9 @@ export function SettingsPage({ settings, onUpdated, onReconnectBackend }: Settin
   const [ghSaved, setGhSaved] = useState(false);
 
   const [geminiApiKey, setGeminiApiKey] = useState('');
-  const [geminiModel, setGeminiModel] = useState(settings?.geminiModel || 'gemini-3.5-flash-lite');
+  const [geminiModel, setGeminiModel] = useState(settings?.geminiModel || 'gemini-4-hydrogen');
+  const [availableModels, setAvailableModels] = useState<GeminiModelOption[]>(GEMINI_MODEL_OPTIONS);
+  const [loadingModels, setLoadingModels] = useState(false);
   const [crawlIntervalMinutes, setCrawlIntervalMinutes] = useState(settings?.crawlIntervalMinutes || 30);
   const [crawlerEnabled, setCrawlerEnabled] = useState(settings?.crawlerEnabled ?? true);
   const [minMatchScore, setMinMatchScore] = useState(settings?.minMatchScore ?? 55);
@@ -61,7 +63,24 @@ export function SettingsPage({ settings, onUpdated, onReconnectBackend }: Settin
     setSmtpPort(settings.smtpPort);
     setSmtpUser(settings.smtpUser);
     setSmtpFrom(settings.smtpFrom);
+    if (settings.hasGeminiKey) {
+      void handleRefreshModels();
+    }
   }, [settings]);
+
+  async function handleRefreshModels() {
+    setLoadingModels(true);
+    try {
+      const res = await api.listModels();
+      if (res.models.length > 0) {
+        setAvailableModels(res.models);
+      }
+    } catch {
+      // keep default list
+    } finally {
+      setLoadingModels(false);
+    }
+  }
 
   function handleSaveConnection(e: React.FormEvent) {
     e.preventDefault();
@@ -190,12 +209,28 @@ export function SettingsPage({ settings, onUpdated, onReconnectBackend }: Settin
             </div>
 
             <div className="field">
-              <label htmlFor="gemini-model">מודל Gemini</label>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
+                <label htmlFor="gemini-model">מודל Gemini</label>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  style={{ minBlockSize: '28px', padding: '0.15rem 0.5rem', fontSize: '0.76rem' }}
+                  onClick={() => void handleRefreshModels()}
+                  disabled={loadingModels}
+                >
+                  <RefreshCw size={12} />
+                  {loadingModels ? 'טוען...' : 'רענן מודלים'}
+                </button>
+              </div>
               <select id="gemini-model" className="select" value={geminiModel} onChange={(e) => setGeminiModel(e.target.value)}>
-                <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (מומלץ ומהיר)</option>
-                <option value="gemini-3.5-flash">gemini-3.5-flash</option>
-                <option value="gemini-3.5-pro">gemini-3.5-pro (עמוק)</option>
-                <option value="gemini-3-flash">gemini-3-flash</option>
+                {availableModels.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.label}
+                  </option>
+                ))}
+                {!availableModels.some((m) => m.id === geminiModel) && (
+                  <option value={geminiModel}>{geminiModel}</option>
+                )}
               </select>
             </div>
 

@@ -7,6 +7,7 @@ import type {
   ClarifyingQuestion,
   CompanySource,
   CrawlRun,
+  GeminiModelOption,
   JobPosting,
   SsePayload,
   UpdateSettingsPayload,
@@ -29,7 +30,7 @@ import {
   updateServerlessSettings,
   uploadCvServerless,
 } from '../serverless/store';
-import { testGeminiConnectionBrowser } from '../serverless/geminiBrowser';
+import { listAvailableGeminiModelsBrowser, testGeminiConnectionBrowser } from '../serverless/geminiBrowser';
 
 const LS_BACKEND_URL = 'jobpulse_backend_url';
 const LS_ACCESS_TOKEN = 'jobpulse_access_token';
@@ -384,6 +385,14 @@ export const api = {
     const keyToTest = geminiApiKey?.trim() || getServerlessGeminiKey();
     const modelToTest = geminiModel || getServerlessSettings().geminiModel;
     return testGeminiConnectionBrowser(keyToTest, modelToTest);
+  },
+
+  listModels: async (): Promise<{ models: GeminiModelOption[] }> => {
+    const mode = await detectAppMode();
+    if (mode === 'backend') {
+      return apiFetch<{ models: GeminiModelOption[] }>('/api/settings/models');
+    }
+    return { models: await listAvailableGeminiModelsBrowser(getServerlessGeminiKey()) };
   },
 
   rescoreJobs: async (hours = 48) => {

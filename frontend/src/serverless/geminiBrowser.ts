@@ -1,12 +1,14 @@
-import type {
-  ApplicationPack,
-  CandidatePreferences,
-  CandidateProfile,
-  ChatMessage,
-  ClarifyingQuestion,
-  JobPosting,
-  ScreeningAnswer,
-  WorkModel,
+import {
+  GEMINI_MODEL_OPTIONS,
+  type ApplicationPack,
+  type CandidatePreferences,
+  type CandidateProfile,
+  type ChatMessage,
+  type ClarifyingQuestion,
+  type GeminiModelOption,
+  type JobPosting,
+  type ScreeningAnswer,
+  type WorkModel,
 } from '../../../shared/types';
 import { detectLanguageBrowser } from './cvParserBrowser';
 
@@ -29,11 +31,38 @@ function extractJsonString(raw: string): string {
   return trimmed;
 }
 
-const DEFAULT_BROWSER_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+const DEFAULT_BROWSER_GEMINI_MODEL = 'gemini-4-hydrogen';
 
 function getModelCandidates(preferred?: string): string[] {
   const p = (preferred || DEFAULT_BROWSER_GEMINI_MODEL).trim();
-  return Array.from(new Set([p, DEFAULT_BROWSER_GEMINI_MODEL]));
+  return Array.from(new Set([p, 'gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.5-flash-lite']));
+}
+
+export async function listAvailableGeminiModelsBrowser(apiKey: string): Promise<GeminiModelOption[]> {
+  const map = new Map<string, GeminiModelOption>(GEMINI_MODEL_OPTIONS.map((m) => [m.id, m]));
+  if (!apiKey.trim()) return Array.from(map.values());
+
+  try {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey.trim())}`,
+    );
+    if (res.ok) {
+      const data = (await res.json()) as {
+        models?: Array<{ name?: string; displayName?: string; supportedGenerationMethods?: string[] }>;
+      };
+      for (const m of data.models || []) {
+        const id = (m.name || '').replace(/^models\//, '');
+        if (!id || !id.includes('gemini')) continue;
+        if (m.supportedGenerationMethods && !m.supportedGenerationMethods.includes('generateContent')) continue;
+        if (!map.has(id)) {
+          map.set(id, { id, label: m.displayName ? `${m.displayName} (${id})` : id });
+        }
+      }
+    }
+  } catch {
+    // keep curated list
+  }
+  return Array.from(map.values());
 }
 
 function getEndpointCandidates(

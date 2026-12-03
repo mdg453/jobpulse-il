@@ -224,3 +224,18 @@ export interface SsePayload {
   timestamp: string;
   data: Record<string, unknown>;
 }
+
+export interface GeminiModelOption {
+  id: string;
+  label: string;
+}
+
+export const GEMINI_MODEL_OPTIONS: GeminiModelOption[] = [
+  { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen (מומלץ — כללי, מהיר וזמין בחינם)' },
+  { id: 'gemini-4-argon', label: 'Gemini 4 Argon (חכם ויעיל)' },
+  { id: 'gemini-4-neon', label: 'Gemini 4 Neon (ניתוח עמוק)' },
+  { id: 'gemini-4-carbon', label: 'Gemini 4 Carbon (דגל — החזק ביותר)' },
+  { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash (מהיר ומדויק)' },
+  { id: 'gemini-3.7-flash', label: 'Gemini 3.7 Flash' },
+  { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash Lite (הכי מהיר וחסכוני)' },
+];

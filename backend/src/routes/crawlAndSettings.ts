@@ -11,7 +11,7 @@ import {
   updateSettings,
   upsertSource,
 } from '../db/database.js';
-import { rescoreExistingJobs, testGeminiConnection } from '../services/geminiService.js';
+import { listAvailableGeminiModels, rescoreExistingJobs, testGeminiConnection } from '../services/geminiService.js';
 import { restartScheduler, triggerCrawlNow } from '../services/scheduler.js';
 import type { AtsType, UpdateSettingsPayload } from '../../../shared/types.js';
 
@@ -126,4 +126,9 @@ settingsRouter.post('/test-gemini', async (req, res) => {
   };
   const result = await testGeminiConnection(geminiApiKey, geminiModel);
   res.json(result);
+});
+
+settingsRouter.get('/models', async (_req, res) => {
+  const models = await listAvailableGeminiModels();
+  res.json({ models });
 });
