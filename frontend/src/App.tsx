@@ -33,6 +33,7 @@ export function App() {
   const [crawlProgressText, setCrawlProgressText] = useState('');
   const [lastCrawlAt, setLastCrawlAt] = useState<string | null>(null);
   const [modalJobId, setModalJobId] = useState<string | null>(null);
+  const [rescoring, setRescoring] = useState(false);
   const [sseRefreshKey, setSseRefreshKey] = useState(0);
   const [connectionError, setConnectionError] = useState<string | null>(null);
 
@@ -136,6 +137,22 @@ export function App() {
     setModalJobId(jobId);
   }
 
+  async function handleRescoreAll() {
+    setRescoring(true);
+    setConnectionError(null);
+    try {
+      const res = await api.rescoreJobs(hoursFilter);
+      if (res.error) {
+        setConnectionError(`שגיאת Gemini בעת ניתוח המשרות: ${res.error}`);
+      }
+      await loadAll();
+    } catch (err) {
+      setConnectionError(err instanceof Error ? err.message : 'שגיאה בניתוח המשרות מחדש');
+    } finally {
+      setRescoring(false);
+    }
+  }
+
   async function handleMarkSubmitted(jobId: string) {
     const res = await api.setJobStatus(jobId, 'submitted', 'סומן ידנית כהוגש בהצלחה.');
     setJobs((prev) => prev.map((j) => (j.id === jobId ? res.job : j)));
@@ -190,6 +207,8 @@ export function App() {
           onApplyBatch={(ids) => void handleApplyBatch(ids)}
           onPreparePack={(id) => void handlePreparePack(id)}
           onOpenDetail={(id) => setModalJobId(id)}
+          onRescoreAll={() => void handleRescoreAll()}
+          rescoring={rescoring}
           hoursFilter={hoursFilter}
           onHoursFilterChange={setHoursFilter}
         />

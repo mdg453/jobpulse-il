@@ -8,6 +8,7 @@ import {
   updateJobApplicationState,
   updateJobDecision,
 } from '../db/database.js';
+import { rescoreExistingJobs } from '../services/geminiService.js';
 import { sseBus } from '../services/sseBus.js';
 import type { UserDecision } from '../../../shared/types.js';
 
@@ -60,6 +61,20 @@ jobsRouter.patch('/:id/status', (req, res) => {
   }
   sseBus.emit('application_update', { job });
   res.json({ job });
+});
+
+jobsRouter.post('/rescore', async (req, res) => {
+  try {
+    const hours = Number(req.body?.hours || 48);
+    const result = await rescoreExistingJobs(hours);
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({
+      rescored: 0,
+      usedGemini: false,
+      error: err instanceof Error ? err.message : 'שגיאה בדירוג המשרות מחדש',
+    });
+  }
 });
 
 jobsRouter.post('/apply-batch', (req, res) => {

@@ -10,6 +10,8 @@ interface JobFeedProps {
   onApplyBatch: (jobIds: string[]) => void;
   onPreparePack: (jobId: string) => void;
   onOpenDetail: (jobId: string) => void;
+  onRescoreAll: () => void;
+  rescoring: boolean;
   hoursFilter: number;
   onHoursFilterChange: (hours: number) => void;
 }
@@ -44,6 +46,8 @@ export function JobFeed({
   onApplyBatch,
   onPreparePack,
   onOpenDetail,
+  onRescoreAll,
+  rescoring,
   hoursFilter,
   onHoursFilterChange,
 }: JobFeedProps) {
@@ -207,7 +211,13 @@ export function JobFeed({
           </div>
 
           {filtered.length > 0 && (
-            <div style={{ display: 'flex', gap: '0.5rem' }}>
+            <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+              {hasProfile && (
+                <button type="button" className="btn btn-sm" onClick={onRescoreAll} disabled={rescoring}>
+                  <Sparkles size={14} />
+                  {rescoring ? 'מנתח מחדש עם AI...' : 'נתח מחדש עם AI'}
+                </button>
+              )}
               <button type="button" className="btn btn-sm" onClick={selectAllVisible}>
                 סמן הכל ({filtered.length})
               </button>

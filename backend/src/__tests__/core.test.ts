@@ -30,6 +30,7 @@ import {
 import { detectLanguage, extractTextFromCv } from '../services/cvParser.js';
 import {
   applyQuestionAnswerToProfile,
+  heuristicScoreJob,
   parseCvAndFindGaps,
   scoreAndSummarizeJobsBatch,
 } from '../services/geminiService.js';
@@ -179,6 +180,20 @@ describe('CV Parser & Gemini Fallbacks', () => {
     assert.equal(scored.length, 1);
     assert.ok(scored[0].matchScore >= 60);
     assert.equal(scored[0].workModel, 'hybrid');
+
+    const errFallback = heuristicScoreJob(
+      parsed.profile,
+      {
+        tempId: '1',
+        company: 'Wix',
+        title: 'Backend Engineer',
+        location: 'Tel Aviv',
+        description: 'Node.js',
+      },
+      'HTTP 403 Forbidden',
+    );
+    assert.ok(errFallback.hebrewSummary.includes('HTTP 403 Forbidden'));
+    assert.ok(!errFallback.hebrewSummary.includes('חבר מפתח Gemini API'));
   });
 });
 

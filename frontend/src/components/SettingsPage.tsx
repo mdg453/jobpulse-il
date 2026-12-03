@@ -43,6 +43,8 @@ export function SettingsPage({ settings, onUpdated, onReconnectBackend }: Settin
   const [smtpFrom, setSmtpFrom] = useState(settings?.smtpFrom || '');
 
   const [saving, setSaving] = useState(false);
+  const [testingKey, setTestingKey] = useState(false);
+  const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [errNotice, setErrNotice] = useState<string | null>(null);
 
@@ -74,6 +76,32 @@ export function SettingsPage({ settings, onUpdated, onReconnectBackend }: Settin
     setGithubIntegration(ghRepo, ghToken);
     setGhSaved(true);
     setTimeout(() => setGhSaved(false), 2500);
+  }
+
+  async function handleTestGemini() {
+    setTestingKey(true);
+    setTestResult(null);
+    try {
+      const res = await api.testGemini(geminiApiKey.trim() || undefined, geminiModel);
+      if (res.ok) {
+        setTestResult({
+          ok: true,
+          message: `מחובר בהצלחה ל-Gemini (${res.model}${res.mode === 'vertex_express' ? ' • Vertex Express' : ''})!`,
+        });
+      } else {
+        setTestResult({
+          ok: false,
+          message: `חיבור נכשל: ${res.error || 'בדוק שהמפתח תקין ופעיל'}`,
+        });
+      }
+    } catch (err) {
+      setTestResult({
+        ok: false,
+        message: err instanceof Error ? err.message : 'שגיאה בבדיקת המפתח',
+      });
+    } finally {
+      setTestingKey(false);
+    }
   }
 
   async function handleSaveServerSettings(e: React.FormEvent) {
@@ -271,14 +299,31 @@ export function SettingsPage({ settings, onUpdated, onReconnectBackend }: Settin
             </details>
           )}
 
-          <button type="submit" className="btn btn-primary" disabled={saving}>
-            <Save size={16} />
-            {saving ? 'שומר ומדרג משרות...' : 'שמור הגדרות'}
-          </button>
+          <div style={{ display: 'flex', gap: '0.65rem', flexWrap: 'wrap', alignItems: 'center' }}>
+            <button type="submit" className="btn btn-primary" disabled={saving}>
+              <Save size={16} />
+              {saving ? 'שומר ומדרג משרות...' : 'שמור הגדרות'}
+            </button>
 
-          {savedNotice && (
-            <div role="status" className="chip chip-good" style={{ marginInlineStart: '0.75rem' }}>
-              {savedNotice}
+            <button type="button" className="btn" onClick={() => void handleTestGemini()} disabled={testingKey}>
+              <KeyRound size={16} />
+              {testingKey ? 'בודק חיבור...' : 'בדוק חיבור Gemini'}
+            </button>
+
+            {savedNotice && (
+              <div role="status" className="chip chip-good">
+                {savedNotice}
+              </div>
+            )}
+          </div>
+
+          {testResult && (
+            <div
+              role={testResult.ok ? 'status' : 'alert'}
+              className={`chip ${testResult.ok ? 'chip-good' : 'chip-warn'}`}
+              style={{ marginTop: '0.75rem', padding: '0.5rem 0.85rem', borderRadius: '8px' }}
+            >
+              {testResult.message}
             </div>
           )}
           {errNotice && (

@@ -29,33 +29,90 @@ function extractJsonString(raw: string): string {
   return trimmed;
 }
 
+function getEndpointCandidates(
+  apiKey: string,
+  model: string,
+): Array<{ url: string; mode: 'vertex_express' | 'ai_studio' }> {
+  const m = encodeURIComponent(model || 'gemini-2.5-flash');
+  const k = encodeURIComponent(apiKey.trim());
+  const vertexExpress = {
+    url: `https://aiplatform.googleapis.com/v1/publishers/google/models/${m}:generateContent?key=${k}`,
+    mode: 'vertex_express' as const,
+  };
+  const aiStudio = {
+    url: `https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${k}`,
+    mode: 'ai_studio' as const,
+  };
+  return apiKey.trim().startsWith('AQ.') ? [vertexExpress, aiStudio] : [aiStudio, vertexExpress];
+}
+
 async function callGeminiRestJson<T>(apiKey: string, model: string, prompt: string): Promise<T> {
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-    model || 'gemini-2.5-flash',
-  )}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const candidates = getEndpointCandidates(apiKey, model);
+  let lastErrorText = '';
 
-  const res = await fetch(endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      contents: [{ parts: [{ text: prompt }] }],
-      generationConfig: {
-        responseMimeType: 'application/json',
-        temperature: 0.25,
-      },
-    }),
-  });
+  for (const candidate of candidates) {
+    const res = await fetch(candidate.url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        generationConfig: {
+          responseMimeType: 'application/json',
+          temperature: 0.25,
+        },
+      }),
+    });
 
-  if (!res.ok) {
+    if (res.ok) {
+      const json = (await res.json()) as {
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      };
+      const text = json.candidates?.[0]?.content?.parts?.[0]?.text || '';
+      return JSON.parse(extractJsonString(text)) as T;
+    }
+
     const errText = await res.text().catch(() => '');
-    throw new Error(`Gemini HTTP ${res.status}: ${errText.slice(0, 200)}`);
+    lastErrorText = `Gemini HTTP ${res.status}: ${errText.slice(0, 200)}`;
+    if (![400, 401, 403, 404].includes(res.status)) {
+      throw new Error(lastErrorText);
+    }
   }
 
-  const json = (await res.json()) as {
-    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-  };
-  const text = json.candidates?.[0]?.content?.parts?.[0]?.text || '';
-  return JSON.parse(extractJsonString(text)) as T;
+  throw new Error(lastErrorText || 'Gemini request failed');
+}
+
+export async function testGeminiConnectionBrowser(
+  apiKey: string,
+  model: string,
+): Promise<{ ok: boolean; mode?: 'vertex_express' | 'ai_studio'; model: string; error?: string }> {
+  const trimmed = apiKey.trim();
+  const resolvedModel = model || 'gemini-2.5-flash';
+  if (!trimmed) {
+    return { ok: false, model: resolvedModel, error: 'לא הוזן מפתח Gemini API.' };
+  }
+
+  const candidates = getEndpointCandidates(trimmed, resolvedModel);
+  let lastErr = '';
+  for (const candidate of candidates) {
+    try {
+      const res = await fetch(candidate.url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [{ text: 'Reply with JSON: {"ok": true}' }] }],
+          generationConfig: { responseMimeType: 'application/json', temperature: 0 },
+        }),
+      });
+      if (res.ok) {
+        return { ok: true, mode: candidate.mode, model: resolvedModel };
+      }
+      const errText = await res.text().catch(() => '');
+      lastErr = `HTTP ${res.status}: ${errText.slice(0, 220)}`;
+    } catch (err) {
+      lastErr = err instanceof Error ? err.message : String(err);
+    }
+  }
+  return { ok: false, model: resolvedModel, error: lastErr || 'חיבור ל-Gemini נכשל.' };
 }
 
 function buildFallbackQuestions(profile: CandidateProfile): ClarifyingQuestion[] {
@@ -483,7 +540,11 @@ export interface ScoredJobOutput {
   workModel: WorkModel;
 }
 
-export function heuristicScoreJobBrowser(profile: CandidateProfile | null, job: RawSnapshotJobInput): ScoredJobOutput {
+export function heuristicScoreJobBrowser(
+  profile: CandidateProfile | null,
+  job: RawSnapshotJobInput,
+  errorReason?: string,
+): ScoredJobOutput {
   const haystack = `${job.title} ${job.location} ${job.description}`.toLowerCase();
   const skills = profile?.skills || [];
   const matched = skills.filter((s) => haystack.includes(s.toLowerCase()));
@@ -502,15 +563,23 @@ export function heuristicScoreJobBrowser(profile: CandidateProfile | null, job: 
   else if (haystack.includes('remote') || haystack.includes('מרחוק') || haystack.includes('מהבית')) workModel = 'remote';
   else if (haystack.includes('on-site') || haystack.includes('onsite') || haystack.includes('משרד')) workModel = 'onsite';
 
+  const shortErr = errorReason ? errorReason.slice(0, 120) : '';
+  const suffix = errorReason
+    ? `(ניתוח בסיסי — קריאת Gemini נכשלה: ${shortErr})`
+    : '(הזן מפתח Gemini בהגדרות לתקציר AI מלא)';
+  const gapNotice = errorReason
+    ? `שגיאת Gemini: ${shortErr} — לחץ "בדוק חיבור Gemini" בהגדרות`
+    : 'נבדק במצב בסיסי ללא מפתח Gemini';
+
   return {
     tempId: job.tempId,
     matchScore: score,
     isRelevant: score >= 55,
     hebrewSummary: profile
-      ? `משרת ${job.title} ב-${job.company} (${job.location}). זוהו ${matched.length} התאמות מיומנות מהקו"ח. (הזן מפתח Gemini בהגדרות לתקציר AI מלא).`
+      ? `משרת ${job.title} ב-${job.company} (${job.location}). זוהו ${matched.length} התאמות מיומנות מהקו"ח. ${suffix}.`
       : `משרת ${job.title} ב-${job.company} (${job.location}) — פורסמה לאחרונה. העלה קו"ח לדירוג מדויק.`,
     whyItFits: matched.length > 0 ? [`התאמה: ${matched.slice(0, 4).join(', ')}`] : ['משרה טרייה מה-24 שעות האחרונות'],
-    gapsOrWatchouts: profile ? ['נבדק במצב בסיסי ללא מפתח Gemini'] : ['טרם הועלו קורות חיים'],
+    gapsOrWatchouts: profile ? [gapNotice] : ['טרם הועלו קורות חיים'],
     detectedSkills: matched,
     workModel,
   };
@@ -569,8 +638,9 @@ ${JSON.stringify(
     const map = new Map((res.results || []).map((r) => [r.tempId, r]));
     return jobs.map((j) => map.get(j.tempId) || heuristicScoreJobBrowser(profile, j));
   } catch (err) {
-    console.warn('[GeminiBrowser] scoreBatch fell back:', err);
-    return jobs.map((j) => heuristicScoreJobBrowser(profile, j));
+    const reason = err instanceof Error ? err.message : String(err);
+    console.warn('[GeminiBrowser] scoreBatch fell back:', reason);
+    return jobs.map((j) => heuristicScoreJobBrowser(profile, j, reason));
   }
 }
 

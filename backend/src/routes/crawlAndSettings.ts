@@ -3,6 +3,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { isCrawlRunning } from '../crawlers/orchestrator.js';
 import {
   deleteSource,
+  getProfile,
   getSettings,
   listCrawlRuns,
   listSources,
@@ -10,6 +11,7 @@ import {
   updateSettings,
   upsertSource,
 } from '../db/database.js';
+import { rescoreExistingJobs, testGeminiConnection } from '../services/geminiService.js';
 import { restartScheduler, triggerCrawlNow } from '../services/scheduler.js';
 import type { AtsType, UpdateSettingsPayload } from '../../../shared/types.js';
 
@@ -111,5 +113,17 @@ settingsRouter.put('/', (req, res) => {
   const payload = req.body as UpdateSettingsPayload;
   const updated = updateSettings(payload);
   restartScheduler();
+  if (payload.geminiApiKey && getProfile()) {
+    rescoreExistingJobs(48).catch((err) => console.error('[Settings] Auto-rescore failed:', err));
+  }
   res.json({ settings: updated });
+});
+
+settingsRouter.post('/test-gemini', async (req, res) => {
+  const { geminiApiKey, geminiModel } = (req.body || {}) as {
+    geminiApiKey?: string;
+    geminiModel?: string;
+  };
+  const result = await testGeminiConnection(geminiApiKey, geminiModel);
+  res.json(result);
 });

@@ -16,6 +16,7 @@ import {
   applyBatchServerless,
   bulkAnswerServerless,
   getPackServerless,
+  getServerlessGeminiKey,
   getServerlessProfileBundle,
   getServerlessSettings,
   listJobsServerless,
@@ -28,6 +29,7 @@ import {
   updateServerlessSettings,
   uploadCvServerless,
 } from '../serverless/store';
+import { testGeminiConnectionBrowser } from '../serverless/geminiBrowser';
 
 const LS_BACKEND_URL = 'jobpulse_backend_url';
 const LS_ACCESS_TOKEN = 'jobpulse_access_token';
@@ -369,6 +371,34 @@ export const api = {
       await loadSnapshotAndScore(true);
     }
     return { settings };
+  },
+
+  testGemini: async (geminiApiKey?: string, geminiModel?: string) => {
+    const mode = await detectAppMode();
+    if (mode === 'backend') {
+      return apiFetch<{ ok: boolean; mode?: string; model: string; error?: string }>('/api/settings/test-gemini', {
+        method: 'POST',
+        body: JSON.stringify({ geminiApiKey, geminiModel }),
+      });
+    }
+    const keyToTest = geminiApiKey?.trim() || getServerlessGeminiKey();
+    const modelToTest = geminiModel || getServerlessSettings().geminiModel;
+    return testGeminiConnectionBrowser(keyToTest, modelToTest);
+  },
+
+  rescoreJobs: async (hours = 48) => {
+    const mode = await detectAppMode();
+    if (mode === 'backend') {
+      return apiFetch<{ rescored: number; usedGemini: boolean; error?: string }>('/api/jobs/rescore', {
+        method: 'POST',
+        body: JSON.stringify({ hours }),
+      });
+    }
+    const snap = await loadSnapshotAndScore(true);
+    return {
+      rescored: snap.jobs.length,
+      usedGemini: Boolean(getServerlessGeminiKey()),
+    };
   },
 };
 

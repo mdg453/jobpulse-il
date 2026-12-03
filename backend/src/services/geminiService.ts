@@ -1,6 +1,6 @@
 import { GoogleGenAI } from '@google/genai';
 import { v4 as uuidv4 } from 'uuid';
-import { getEffectiveGeminiApiKey, getSettings } from '../db/database.js';
+import { getEffectiveGeminiApiKey, getProfile, getSettings, listJobs, upsertJob } from '../db/database.js';
 import type {
   ApplicationPack,
   CandidatePreferences,
@@ -14,15 +14,26 @@ import type {
 import { paths } from '../config.js';
 import { generateTailoredCvPdf, renderTailoredCvHtml, type TailoredCvData } from './cvPdfGenerator.js';
 import { detectLanguage } from './cvParser.js';
+import { sseBus } from './sseBus.js';
 
-function getAiClient(): { ai: GoogleGenAI; model: string } | null {
-  const apiKey = getEffectiveGeminiApiKey();
-  if (!apiKey) return null;
-  const settings = getSettings();
-  return {
-    ai: new GoogleGenAI({ apiKey }),
-    model: settings.geminiModel || 'gemini-2.5-flash',
-  };
+let lastGeminiError: string | null = null;
+
+export function getLastGeminiError(): string | null {
+  return lastGeminiError;
+}
+
+function getClientModes(apiKey: string): Array<{ ai: GoogleGenAI; mode: 'vertex_express' | 'ai_studio' }> {
+  const trimmed = apiKey.trim();
+  if (trimmed.startsWith('AQ.')) {
+    return [
+      { ai: new GoogleGenAI({ apiKey: trimmed, vertexai: true }), mode: 'vertex_express' },
+      { ai: new GoogleGenAI({ apiKey: trimmed }), mode: 'ai_studio' },
+    ];
+  }
+  return [
+    { ai: new GoogleGenAI({ apiKey: trimmed }), mode: 'ai_studio' },
+    { ai: new GoogleGenAI({ apiKey: trimmed, vertexai: true }), mode: 'vertex_express' },
+  ];
 }
 
 function extractJsonString(raw: string): string {
@@ -39,21 +50,67 @@ function extractJsonString(raw: string): string {
 }
 
 async function callGeminiJson<T>(prompt: string): Promise<T> {
-  const client = getAiClient();
-  if (!client) {
+  const apiKey = getEffectiveGeminiApiKey();
+  if (!apiKey) {
     throw new Error('MISSING_GEMINI_KEY');
   }
-  const response = await client.ai.models.generateContent({
-    model: client.model,
-    contents: prompt,
-    config: {
-      responseMimeType: 'application/json',
-      temperature: 0.25,
-    },
-  });
-  const text = response.text || '';
-  const cleaned = extractJsonString(text);
-  return JSON.parse(cleaned) as T;
+  const settings = getSettings();
+  const model = settings.geminiModel || 'gemini-2.5-flash';
+  const attempts = getClientModes(apiKey);
+  let lastErr: unknown;
+
+  for (const attempt of attempts) {
+    try {
+      const response = await attempt.ai.models.generateContent({
+        model,
+        contents: prompt,
+        config: {
+          responseMimeType: 'application/json',
+          temperature: 0.25,
+        },
+      });
+      const text = response.text || '';
+      const cleaned = extractJsonString(text);
+      lastGeminiError = null;
+      return JSON.parse(cleaned) as T;
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+
+  lastGeminiError = lastErr instanceof Error ? lastErr.message : String(lastErr);
+  throw lastErr;
+}
+
+export async function testGeminiConnection(
+  overrideKey?: string,
+  overrideModel?: string,
+): Promise<{ ok: boolean; mode?: 'vertex_express' | 'ai_studio'; model: string; error?: string }> {
+  const apiKey = (overrideKey ?? getEffectiveGeminiApiKey()).trim();
+  const model = (overrideModel ?? getSettings().geminiModel) || 'gemini-2.5-flash';
+  if (!apiKey) {
+    return { ok: false, model, error: 'לא הוזן מפתח Gemini API.' };
+  }
+
+  const attempts = getClientModes(apiKey);
+  let lastErr = '';
+  for (const attempt of attempts) {
+    try {
+      const res = await attempt.ai.models.generateContent({
+        model,
+        contents: 'Reply with JSON: {"ok": true}',
+        config: { responseMimeType: 'application/json', temperature: 0 },
+      });
+      if (res.text) {
+        lastGeminiError = null;
+        return { ok: true, mode: attempt.mode, model };
+      }
+    } catch (err) {
+      lastErr = err instanceof Error ? err.message : String(err);
+    }
+  }
+  lastGeminiError = lastErr;
+  return { ok: false, model, error: lastErr || 'חיבור ל-Gemini נכשל.' };
 }
 
 function buildFallbackQuestions(profile: CandidateProfile): ClarifyingQuestion[] {
@@ -516,7 +573,11 @@ export interface ScoredJobResult {
   workModel: WorkModel;
 }
 
-function heuristicScoreJob(profile: CandidateProfile, job: JobCandidateInput): ScoredJobResult {
+export function heuristicScoreJob(
+  profile: CandidateProfile,
+  job: JobCandidateInput,
+  errorReason?: string,
+): ScoredJobResult {
   const haystack = `${job.title} ${job.location} ${job.description}`.toLowerCase();
   const skills = profile.skills.length > 0 ? profile.skills : [];
   const matchedSkills = skills.filter((s) => haystack.includes(s.toLowerCase()));
@@ -537,16 +598,29 @@ function heuristicScoreJob(profile: CandidateProfile, job: JobCandidateInput): S
   else if (haystack.includes('remote') || haystack.includes('מרחוק') || haystack.includes('מהבית')) workModel = 'remote';
   else if (haystack.includes('on-site') || haystack.includes('onsite') || haystack.includes('משרד')) workModel = 'onsite';
 
+  const hasKey = Boolean(getEffectiveGeminiApiKey());
+  const shortErr = errorReason ? errorReason.slice(0, 120) : '';
+  const summarySuffix = errorReason
+    ? `(ניתוח בסיסי — קריאת Gemini נכשלה: ${shortErr})`
+    : hasKey
+      ? '(ניתוח בסיסי — לחץ "נתח מחדש עם AI" לעדכון עם המפתח השמור)'
+      : '(תקציר בסיסי — חבר מפתח Gemini API לתקציר AI מלא)';
+  const gapNotice = errorReason
+    ? `שגיאת Gemini: ${shortErr} — לחץ "בדוק חיבור Gemini" בהגדרות`
+    : hasKey
+      ? 'לחץ "נתח מחדש עם AI" כדי להחיל את מפתח ה-Gemini השמור על משרה זו'
+      : 'מומלץ להזין מפתח Gemini API לניתוח פערים עמוק';
+
   return {
     tempId: job.tempId,
     matchScore: score,
     isRelevant: score >= 55,
-    hebrewSummary: `משרת ${job.title} בחברת ${job.company} (${job.location}). זוהו ${matchedSkills.length} מיומנויות תואמות מקורות החיים שלך. (תקציר בסיסי — חבר מפתח Gemini API לתקציר AI מלא).`,
+    hebrewSummary: `משרת ${job.title} בחברת ${job.company} (${job.location}). זוהו ${matchedSkills.length} מיומנויות תואמות מקורות החיים שלך. ${summarySuffix}.`,
     whyItFits:
       matchedSkills.length > 0
         ? [`התאמה בטכנולוגיות: ${matchedSkills.slice(0, 4).join(', ')}`]
         : ['התאמה כללית לכותרת התפקיד'],
-    gapsOrWatchouts: ['מומלץ להזין מפתח Gemini API לניתוח פערים עמוק'],
+    gapsOrWatchouts: [gapNotice],
     detectedSkills: matchedSkills,
     workModel,
   };
@@ -614,9 +688,65 @@ ${JSON.stringify(
     const map = new Map((parsed.results || []).map((r) => [r.tempId, r]));
     return jobs.map((j) => map.get(j.tempId) || heuristicScoreJob(profile, j));
   } catch (err) {
-    console.warn('[Gemini] scoreAndSummarizeJobsBatch fell back:', err);
-    return jobs.map((j) => heuristicScoreJob(profile, j));
+    const reason = err instanceof Error ? err.message : String(err);
+    console.warn('[Gemini] scoreAndSummarizeJobsBatch fell back:', reason);
+    return jobs.map((j) => heuristicScoreJob(profile, j, reason));
   }
+}
+
+export async function rescoreExistingJobs(
+  hours = 48,
+): Promise<{ rescored: number; usedGemini: boolean; error?: string }> {
+  const profile = getProfile();
+  if (!profile) {
+    return { rescored: 0, usedGemini: false, error: 'טרם הועלו קורות חיים.' };
+  }
+  const jobs = listJobs({ hours });
+  if (jobs.length === 0) {
+    return { rescored: 0, usedGemini: Boolean(getEffectiveGeminiApiKey()) };
+  }
+
+  const settings = getSettings();
+  let rescored = 0;
+  let lastError: string | undefined;
+
+  for (let i = 0; i < jobs.length; i += 8) {
+    const slice = jobs.slice(i, i + 8);
+    const results = await scoreAndSummarizeJobsBatch(
+      profile,
+      slice.map((j, idx) => ({
+        tempId: String(idx),
+        company: j.company,
+        title: j.title,
+        location: j.location,
+        description: j.description,
+      })),
+    );
+    if (lastGeminiError) lastError = lastGeminiError;
+
+    slice.forEach((orig, idx) => {
+      const s = results[idx];
+      const updated = upsertJob({
+        ...orig,
+        workModel: s.workModel !== 'unknown' ? s.workModel : orig.workModel,
+        matchScore: s.matchScore,
+        isRelevant: s.isRelevant && s.matchScore >= settings.minMatchScore,
+        hebrewSummary: s.hebrewSummary,
+        whyItFits: s.whyItFits,
+        gapsOrWatchouts: s.gapsOrWatchouts,
+        detectedSkills: s.detectedSkills,
+        updatedAt: new Date().toISOString(),
+      });
+      sseBus.emit('application_update', { job: updated });
+      rescored++;
+    });
+  }
+
+  return {
+    rescored,
+    usedGemini: Boolean(getEffectiveGeminiApiKey()) && !lastError,
+    error: lastError,
+  };
 }
 
 export async function generateTailoredApplicationPack(
