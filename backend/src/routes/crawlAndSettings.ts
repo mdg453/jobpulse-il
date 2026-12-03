@@ -1,0 +1,115 @@
+import { Router } from 'express';
+import { v4 as uuidv4 } from 'uuid';
+import { isCrawlRunning } from '../crawlers/orchestrator.js';
+import {
+  deleteSource,
+  getSettings,
+  listCrawlRuns,
+  listSources,
+  toggleSource,
+  updateSettings,
+  upsertSource,
+} from '../db/database.js';
+import { restartScheduler, triggerCrawlNow } from '../services/scheduler.js';
+import type { AtsType, UpdateSettingsPayload } from '../../../shared/types.js';
+
+export const crawlRouter = Router();
+
+crawlRouter.post('/run', async (_req, res) => {
+  if (isCrawlRunning()) {
+    res.status(409).json({ error: 'סריקה חיה כבר פעילה כרגע.' });
+    return;
+  }
+  // Launch asynchronously and stream live events via SSE, also return run summary if quick or started state
+  const promise = triggerCrawlNow();
+  const waitFlag = _req.query.wait === 'true';
+  if (waitFlag) {
+    try {
+      const run = await promise;
+      res.json({ run });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'שגיאה בסריקה' });
+    }
+    return;
+  }
+
+  promise.catch((err) => console.error('[CrawlRoute] Async crawl error:', err));
+  res.status(202).json({ started: true, message: 'הסריקה החיה התחילה ברקע!' });
+});
+
+crawlRouter.get('/runs', (_req, res) => {
+  res.json({
+    running: isCrawlRunning(),
+    runs: listCrawlRuns(20),
+  });
+});
+
+export const sourcesRouter = Router();
+
+sourcesRouter.get('/', (_req, res) => {
+  res.json({ sources: listSources() });
+});
+
+sourcesRouter.post('/', (req, res) => {
+  const { name, atsType, identifier, url } = req.body as {
+    name?: string;
+    atsType?: AtsType;
+    identifier?: string;
+    url?: string;
+  };
+  if (!name?.trim() || !atsType) {
+    res.status(400).json({ error: 'יש לספק שם חברה וסוג מערכת גיוס.' });
+    return;
+  }
+  const cleanId = (identifier || url || name).trim();
+  const cleanUrl =
+    url?.trim() ||
+    (atsType === 'greenhouse'
+      ? `https://boards.greenhouse.io/${cleanId}`
+      : atsType === 'lever'
+        ? `https://jobs.lever.co/${cleanId}`
+        : atsType === 'ashby'
+          ? `https://jobs.ashbyhq.com/${cleanId}`
+          : atsType === 'workable'
+            ? `https://apply.workable.com/${cleanId}/`
+            : cleanId);
+
+  const created = upsertSource({
+    id: `custom-${uuidv4().slice(0, 8)}`,
+    name: name.trim(),
+    atsType,
+    identifier: cleanId,
+    url: cleanUrl,
+    enabled: true,
+    lastStatus: 'idle',
+  });
+  res.status(201).json({ source: created });
+});
+
+sourcesRouter.patch('/:id', (req, res) => {
+  const enabled = Boolean(req.body?.enabled);
+  const updated = toggleSource(req.params.id, enabled);
+  if (!updated) {
+    res.status(404).json({ error: 'מקור לא נמצא.' });
+    return;
+  }
+  res.json({ source: updated });
+});
+
+sourcesRouter.delete('/:id', (req, res) => {
+  deleteSource(req.params.id);
+  res.json({ ok: true });
+});
+
+export const settingsRouter = Router();
+
+settingsRouter.get('/', (_req, res) => {
+  res.json({ settings: getSettings() });
+});
+
+settingsRouter.put('/', (req, res) => {
+  const payload = req.body as UpdateSettingsPayload;
+  const updated = updateSettings(payload);
+  restartScheduler();
+  res.json({ settings: updated });
+});

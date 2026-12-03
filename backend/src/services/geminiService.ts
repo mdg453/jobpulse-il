@@ -1,0 +1,747 @@
+import { GoogleGenAI } from '@google/genai';
+import { v4 as uuidv4 } from 'uuid';
+import { getEffectiveGeminiApiKey, getSettings } from '../db/database.js';
+import type {
+  ApplicationPack,
+  CandidatePreferences,
+  CandidateProfile,
+  ChatMessage,
+  ClarifyingQuestion,
+  JobPosting,
+  ScreeningAnswer,
+  WorkModel,
+} from '../../../shared/types.js';
+import { paths } from '../config.js';
+import { generateTailoredCvPdf, renderTailoredCvHtml, type TailoredCvData } from './cvPdfGenerator.js';
+import { detectLanguage } from './cvParser.js';
+
+function getAiClient(): { ai: GoogleGenAI; model: string } | null {
+  const apiKey = getEffectiveGeminiApiKey();
+  if (!apiKey) return null;
+  const settings = getSettings();
+  return {
+    ai: new GoogleGenAI({ apiKey }),
+    model: settings.geminiModel || 'gemini-2.5-flash',
+  };
+}
+
+function extractJsonString(raw: string): string {
+  const trimmed = raw.trim();
+  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenced?.[1]) return fenced[1].trim();
+  const firstBrace = trimmed.indexOf('{');
+  const firstBracket = trimmed.indexOf('[');
+  let start = -1;
+  if (firstBrace !== -1 && (firstBracket === -1 || firstBrace < firstBracket)) start = firstBrace;
+  else if (firstBracket !== -1) start = firstBracket;
+  if (start > 0) return trimmed.slice(start);
+  return trimmed;
+}
+
+async function callGeminiJson<T>(prompt: string): Promise<T> {
+  const client = getAiClient();
+  if (!client) {
+    throw new Error('MISSING_GEMINI_KEY');
+  }
+  const response = await client.ai.models.generateContent({
+    model: client.model,
+    contents: prompt,
+    config: {
+      responseMimeType: 'application/json',
+      temperature: 0.25,
+    },
+  });
+  const text = response.text || '';
+  const cleaned = extractJsonString(text);
+  return JSON.parse(cleaned) as T;
+}
+
+function buildFallbackQuestions(profile: CandidateProfile): ClarifyingQuestion[] {
+  const now = new Date().toISOString();
+  const qs: ClarifyingQuestion[] = [];
+  if (!profile.preferences.salaryMinNis) {
+    qs.push({
+      id: uuidv4(),
+      fieldKey: 'salaryMinNis',
+      questionHe: 'מהן ציפיות השכר החודשיות שלך ברוטו (בש"ח)?',
+      reasonHe: 'השכר לא מופיע בקו"ח וזהו נתון קריטי לסינון משרות ולטפסי הגשה.',
+      inputType: 'select',
+      suggestedOptions: ['15,000-22,000', '22,000-30,000', '30,000-40,000', '40,000+'],
+      createdAt: now,
+    });
+  }
+  if (profile.preferences.workModels.length === 0) {
+    qs.push({
+      id: uuidv4(),
+      fieldKey: 'workModels',
+      questionHe: 'מהו מודל העבודה המועדף עליך?',
+      reasonHe: 'כדי לסנן נכון בין משרות היברידיות, מרחוק או מהמשרד.',
+      inputType: 'multiselect',
+      suggestedOptions: ['היברידי', 'מרחוק (Remote)', 'משרד מלא'],
+      createdAt: now,
+    });
+  }
+  if (profile.preferences.locations.length === 0) {
+    qs.push({
+      id: uuidv4(),
+      fieldKey: 'locations',
+      questionHe: 'באילו אזורים בארץ תרצה/י לעבוד?',
+      reasonHe: 'קורות החיים לא מציינים במפורש גבולות גיאוגרפיים להגעה למשרד.',
+      inputType: 'multiselect',
+      suggestedOptions: ['תל אביב והמרכז', 'הרצליה / רעננה / השרון', 'ירושלים', 'חיפה והצפון', 'באר שבע והדרום'],
+      createdAt: now,
+    });
+  }
+  if (!profile.preferences.noticePeriod) {
+    qs.push({
+      id: uuidv4(),
+      fieldKey: 'noticePeriod',
+      questionHe: 'מהי זמינותך לתחילת עבודה / תקופת הודעה מוקדמת?',
+      reasonHe: 'רוב מערכות הגיוס (Greenhouse, Comeet, Lever) שואלות זאת כשאלת חובה.',
+      inputType: 'select',
+      suggestedOptions: ['מיידית', 'שבועיים', 'חודש', 'חודשיים+'],
+      createdAt: now,
+    });
+  }
+  if (!profile.preferences.seniority) {
+    qs.push({
+      id: uuidv4(),
+      fieldKey: 'seniority',
+      questionHe: 'מהי רמת הבכירות (Seniority) של המשרות שתרצה/י שנאתר?',
+      reasonHe: 'לדיוק ההתאמה בין Junior, Mid, Senior, Team Lead או Management.',
+      inputType: 'select',
+      suggestedOptions: ['Junior / Entry', 'Mid-Level', 'Senior', 'Tech Lead / Staff', 'Team Lead / Manager'],
+      createdAt: now,
+    });
+  }
+  qs.push({
+    id: uuidv4(),
+    fieldKey: 'blockedCompanies',
+    questionHe: 'האם יש חברות או תחומים שתרצה/י שנחסום לחלוטין (למשל מקום העבודה הנוכחי או הימורים/קריפטו)?',
+    reasonHe: 'כדי למנוע הגשה בטעות למקום הנוכחי או לחברות שאינן רלוונטיות.',
+    inputType: 'text',
+    suggestedOptions: ['אין מגבלות', 'ללא הימורים/אדטק', 'ללא רילוקיישן'],
+    createdAt: now,
+  });
+  return qs;
+}
+
+function heuristicParseCv(rawCvText: string, filename: string, language: 'he' | 'en'): {
+  profile: CandidateProfile;
+  questions: ClarifyingQuestion[];
+} {
+  const emailMatch = rawCvText.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
+  const phoneMatch = rawCvText.match(/(?:\+972|0)[-\s]?5\d[-\s]?\d{3}[-\s]?\d{4}/);
+  const linkedinMatch = rawCvText.match(/https?:\/\/(?:www\.)?linkedin\.com\/in\/[^\s)]+/i);
+  const githubMatch = rawCvText.match(/https?:\/\/(?:www\.)?github\.com\/[^\s)]+/i);
+
+  const commonTech = [
+    'TypeScript', 'JavaScript', 'React', 'Node.js', 'Python', 'Java', 'Go', 'C#', 'C++',
+    'AWS', 'GCP', 'Azure', 'Kubernetes', 'Docker', 'PostgreSQL', 'MongoDB', 'Redis',
+    'SQL', 'GraphQL', 'Next.js', 'FastAPI', 'Django', 'Spring', 'Terraform', 'CI/CD',
+    'Machine Learning', 'LLM', 'Product Management', 'QA', 'Playwright', 'Cybersecurity',
+  ];
+  const lowerText = rawCvText.toLowerCase();
+  const detectedSkills = commonTech.filter((s) => lowerText.includes(s.toLowerCase()));
+  const firstLine = rawCvText.split('\n').map((l) => l.trim()).find((l) => l.length > 2 && l.length < 60) || 'מועמד/ת';
+
+  const profile: CandidateProfile = {
+    rawCvText,
+    cvFilename: filename,
+    cvLanguage: language,
+    fullName: firstLine,
+    email: emailMatch?.[0] || '',
+    phone: phoneMatch?.[0] || '',
+    linkedinUrl: linkedinMatch?.[0] || '',
+    githubUrl: githubMatch?.[0] || '',
+    portfolioUrl: '',
+    currentTitle: detectedSkills.length > 0 ? `${detectedSkills.slice(0, 2).join(' / ')} Specialist` : 'Software Engineer',
+    skills: detectedSkills,
+    summary: rawCvText.slice(0, 420),
+    experience: [],
+    education: [],
+    preferences: {
+      targetRoles: [],
+      seniority: '',
+      workModels: [],
+      locations: [],
+      languages: language === 'he' ? ['עברית', 'אנגלית'] : ['אנגלית', 'עברית'],
+      blockedCompanies: [],
+      preferredIndustries: [],
+      dealBreakers: [],
+    },
+    updatedAt: new Date().toISOString(),
+  };
+
+  return {
+    profile,
+    questions: buildFallbackQuestions(profile),
+  };
+}
+
+export async function parseCvAndFindGaps(
+  rawCvText: string,
+  filename: string,
+  language: 'he' | 'en',
+): Promise<{ profile: CandidateProfile; questions: ClarifyingQuestion[]; usedFallback: boolean }> {
+  if (!getEffectiveGeminiApiKey()) {
+    const fallback = heuristicParseCv(rawCvText, filename, language);
+    return { ...fallback, usedFallback: true };
+  }
+
+  interface GeminiCvResponse {
+    fullName: string;
+    email: string;
+    phone: string;
+    linkedinUrl: string;
+    githubUrl: string;
+    portfolioUrl: string;
+    currentTitle: string;
+    yearsOfExperience?: number;
+    summary: string;
+    skills: string[];
+    experience: Array<{ role: string; company: string; period: string; highlights: string[] }>;
+    education: Array<{ degree: string; institution: string; year: string }>;
+    inferredPreferences: {
+      targetRoles: string[];
+      seniority: string;
+      workModels: WorkModel[];
+      locations: string[];
+      languages: string[];
+    };
+    clarifyingQuestions: Array<{
+      fieldKey: string;
+      questionHe: string;
+      reasonHe: string;
+      inputType: 'text' | 'select' | 'multiselect' | 'number_range';
+      suggestedOptions: string[];
+    }>;
+  }
+
+  const prompt = `אתה יועץ קריירה ומגייס טכנולוגי בכיר בישראל.
+קיבלת את הטקסט הגולמי של קורות חיים של מועמד/ת.
+
+משימה 1: חלץ את כל הפרטים הקיימים במדויק מתוך קורות החיים (אל תמציא פרטים שלא כתובים!).
+משימה 2: בדוק מה חסר או לא ברור בקורות החיים כדי שנוכל:
+  א) להחליט במדויק אילו משרות מה-24 שעות האחרונות רלוונטיות (למשל: ציפיות שכר ברוטו בש"ח, העדפת היברידי/מרחוק/משרד, אזורים מועדפים בארץ, תפקידי יעד מדויקים אם יש כמה כיוונים, רמת בכירות, תעשיות/חברות לחסימה כולל חברה נוכחית, תנאי סף/deal breakers).
+  ב) למלא אוטומטית טפסי הגשה ב-ATS (כגון: זמינות/הודעה מוקדמת, קישור LinkedIn/GitHub אם חסר, אישור עבודה/דרכון, שפות).
+
+הנחיה קריטית: שאל אך ורק על דברים שלא מופיעים בצורה ברורה בקורות החיים! אם נתון כבר כתוב במפורש (למשל טלפון, LinkedIn או עיר מגורים אם כתובה), אל תשאל עליו. נסח בין 5 ל-8 שאלות ממוקדות, נעימות וברורות בעברית עם הצעות תשובה מהירות (suggestedOptions).
+
+טקסט קורות החיים:
+"""
+${rawCvText.slice(0, 18000)}
+"""
+
+החזר JSON תקין בדיוק במבנה הבא:
+{
+  "fullName": "string",
+  "email": "string",
+  "phone": "string",
+  "linkedinUrl": "string",
+  "githubUrl": "string",
+  "portfolioUrl": "string",
+  "currentTitle": "string",
+  "yearsOfExperience": number | null,
+  "summary": "string",
+  "skills": ["string"],
+  "experience": [{"role": "string", "company": "string", "period": "string", "highlights": ["string"]}],
+  "education": [{"degree": "string", "institution": "string", "year": "string"}],
+  "inferredPreferences": {
+    "targetRoles": ["string"],
+    "seniority": "string",
+    "workModels": ["remote" | "hybrid" | "onsite"],
+    "locations": ["string"],
+    "languages": ["string"]
+  },
+  "clarifyingQuestions": [
+    {
+      "fieldKey": "salaryMinNis | workModels | locations | targetRoles | seniority | noticePeriod | blockedCompanies | dealBreakers | linkedinUrl | workAuthorization | extraNotes",
+      "questionHe": "שאלה בעברית",
+      "reasonHe": "למה זה חשוב להתאמת המשרות או להגשה",
+      "inputType": "select | multiselect | text | number_range",
+      "suggestedOptions": ["אפשרות 1", "אפשרות 2"]
+    }
+  ]
+}`;
+
+  try {
+    const parsed = await callGeminiJson<GeminiCvResponse>(prompt);
+    const now = new Date().toISOString();
+    const profile: CandidateProfile = {
+      rawCvText,
+      cvFilename: filename,
+      cvLanguage: language,
+      fullName: parsed.fullName || '',
+      email: parsed.email || '',
+      phone: parsed.phone || '',
+      linkedinUrl: parsed.linkedinUrl || '',
+      githubUrl: parsed.githubUrl || '',
+      portfolioUrl: parsed.portfolioUrl || '',
+      currentTitle: parsed.currentTitle || '',
+      yearsOfExperience: parsed.yearsOfExperience ?? undefined,
+      summary: parsed.summary || '',
+      skills: Array.isArray(parsed.skills) ? parsed.skills : [],
+      experience: Array.isArray(parsed.experience) ? parsed.experience : [],
+      education: Array.isArray(parsed.education) ? parsed.education : [],
+      preferences: {
+        targetRoles: parsed.inferredPreferences?.targetRoles || [],
+        seniority: parsed.inferredPreferences?.seniority || '',
+        workModels: parsed.inferredPreferences?.workModels || [],
+        locations: parsed.inferredPreferences?.locations || [],
+        languages: parsed.inferredPreferences?.languages || [],
+        blockedCompanies: [],
+        preferredIndustries: [],
+        dealBreakers: [],
+      },
+      updatedAt: now,
+    };
+
+    const questions: ClarifyingQuestion[] = (parsed.clarifyingQuestions || []).map((q) => ({
+      id: uuidv4(),
+      fieldKey: q.fieldKey || 'extraNotes',
+      questionHe: q.questionHe,
+      reasonHe: q.reasonHe || '',
+      inputType: q.inputType || 'text',
+      suggestedOptions: Array.isArray(q.suggestedOptions) ? q.suggestedOptions : [],
+      createdAt: now,
+    }));
+
+    return {
+      profile,
+      questions: questions.length > 0 ? questions : buildFallbackQuestions(profile),
+      usedFallback: false,
+    };
+  } catch (err) {
+    console.warn('[Gemini] parseCvAndFindGaps fell back:', err);
+    const fallback = heuristicParseCv(rawCvText, filename, language);
+    return { ...fallback, usedFallback: true };
+  }
+}
+
+export function applyQuestionAnswerToProfile(
+  profile: CandidateProfile,
+  fieldKey: string,
+  answer: string,
+): CandidateProfile {
+  const clean = answer.trim();
+  const prefs: CandidatePreferences = { ...profile.preferences };
+  const next: CandidateProfile = { ...profile, preferences: prefs };
+
+  const list = clean
+    .split(/[,;\n]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  switch (fieldKey) {
+    case 'salaryMinNis': {
+      const nums = clean.match(/\d{2,6}/g)?.map((n) => {
+        const val = Number(n.replace(/,/g, ''));
+        return val < 100 ? val * 1000 : val;
+      });
+      if (nums && nums.length >= 1) {
+        prefs.salaryMinNis = nums[0];
+        if (nums[1]) prefs.salaryMaxNis = nums[1];
+      }
+      break;
+    }
+    case 'workModels': {
+      const models = new Set<WorkModel>();
+      const l = clean.toLowerCase();
+      if (l.includes('היברידי') || l.includes('hybrid')) models.add('hybrid');
+      if (l.includes('מרחוק') || l.includes('remote')) models.add('remote');
+      if (l.includes('משרד') || l.includes('onsite') || l.includes('on-site')) models.add('onsite');
+      prefs.workModels = Array.from(models);
+      break;
+    }
+    case 'locations':
+      prefs.locations = list;
+      break;
+    case 'targetRoles':
+      prefs.targetRoles = list;
+      break;
+    case 'seniority':
+      prefs.seniority = clean;
+      break;
+    case 'noticePeriod':
+      prefs.noticePeriod = clean;
+      break;
+    case 'blockedCompanies':
+      if (!clean.includes('אין מגבלות')) {
+        prefs.blockedCompanies = Array.from(new Set([...prefs.blockedCompanies, ...list]));
+      }
+      break;
+    case 'preferredIndustries':
+      prefs.preferredIndustries = list;
+      break;
+    case 'dealBreakers':
+      prefs.dealBreakers = Array.from(new Set([...prefs.dealBreakers, ...list]));
+      break;
+    case 'linkedinUrl':
+      next.linkedinUrl = clean;
+      break;
+    case 'githubUrl':
+      next.githubUrl = clean;
+      break;
+    case 'phone':
+      next.phone = clean;
+      break;
+    case 'workAuthorization':
+      prefs.workAuthorization = clean;
+      break;
+    default:
+      prefs.extraNotes = [prefs.extraNotes, `${fieldKey}: ${clean}`].filter(Boolean).join('\n');
+      break;
+  }
+
+  return next;
+}
+
+export async function continueInterviewChat(
+  profile: CandidateProfile,
+  questions: ClarifyingQuestion[],
+  history: ChatMessage[],
+  userMessage: string,
+): Promise<{ replyHe: string; updatedProfile: CandidateProfile }> {
+  if (!getEffectiveGeminiApiKey()) {
+    const updated: CandidateProfile = {
+      ...profile,
+      preferences: {
+        ...profile.preferences,
+        extraNotes: [profile.preferences.extraNotes, userMessage].filter(Boolean).join('\n'),
+      },
+    };
+    return {
+      replyHe:
+        'שמרתי את ההעדפה שלך בפרופיל. כדי שאוכל לנהל שיחת אפיון חכמה ולחדד קריטריונים אוטומטית, כדאי להזין מפתח Gemini API במסך ההגדרות.',
+      updatedProfile: updated,
+    };
+  }
+
+  interface ChatResponse {
+    replyHe: string;
+    preferencePatches: Partial<CandidatePreferences>;
+  }
+
+  const prompt = `אתה סוכן חיפוש עבודה חכם בעברית המראיין מועמד כדי לדייק את קריטריוני הסריקה של משרות ב-24 השעות האחרונות.
+פרופיל נוכחי:
+${JSON.stringify({ ...profile, rawCvText: profile.rawCvText.slice(0, 2500) })}
+
+שאלות אפיון פתוחות/נענו:
+${JSON.stringify(questions.map((q) => ({ q: q.questionHe, a: q.answer })))}
+
+היסטוריית שיחה אחרונה:
+${JSON.stringify(history.slice(-8))}
+
+הודעת המשתמש החדשה:
+"${userMessage}"
+
+עדכן אם יש שינויים בהעדפות (למשל תפקידים, חברות חסומות, שכר, אזור, dealBreakers, extraNotes), וענה תשובה תמציתית, טבעית וידידותית בעברית. אם חסר פרט קריטי נוסף שיועיל לסינון משרות — שאל שאלת המשך קצרה אחת.
+
+החזר JSON בדיוק במבנה:
+{
+  "replyHe": "string",
+  "preferencePatches": {
+    "targetRoles": ["string"] (optional),
+    "seniority": "string" (optional),
+    "workModels": ["remote"|"hybrid"|"onsite"] (optional),
+    "locations": ["string"] (optional),
+    "salaryMinNis": number (optional),
+    "noticePeriod": "string" (optional),
+    "blockedCompanies": ["string"] (optional),
+    "preferredIndustries": ["string"] (optional),
+    "dealBreakers": ["string"] (optional),
+    "extraNotes": "string" (optional)
+  }
+}`;
+
+  try {
+    const res = await callGeminiJson<ChatResponse>(prompt);
+    const p = res.preferencePatches || {};
+    const merged: CandidateProfile = {
+      ...profile,
+      preferences: {
+        ...profile.preferences,
+        ...(p.targetRoles ? { targetRoles: p.targetRoles } : {}),
+        ...(p.seniority ? { seniority: p.seniority } : {}),
+        ...(p.workModels ? { workModels: p.workModels } : {}),
+        ...(p.locations ? { locations: p.locations } : {}),
+        ...(p.salaryMinNis !== undefined ? { salaryMinNis: p.salaryMinNis } : {}),
+        ...(p.noticePeriod ? { noticePeriod: p.noticePeriod } : {}),
+        ...(p.blockedCompanies
+          ? { blockedCompanies: Array.from(new Set([...profile.preferences.blockedCompanies, ...p.blockedCompanies])) }
+          : {}),
+        ...(p.preferredIndustries ? { preferredIndustries: p.preferredIndustries } : {}),
+        ...(p.dealBreakers
+          ? { dealBreakers: Array.from(new Set([...profile.preferences.dealBreakers, ...p.dealBreakers])) }
+          : {}),
+        ...(p.extraNotes ? { extraNotes: p.extraNotes } : {}),
+      },
+    };
+    return {
+      replyHe: res.replyHe || 'הבנתי, עדכנתי את פרופיל ההעדפות שלך!',
+      updatedProfile: merged,
+    };
+  } catch {
+    const updated: CandidateProfile = {
+      ...profile,
+      preferences: {
+        ...profile.preferences,
+        extraNotes: [profile.preferences.extraNotes, userMessage].filter(Boolean).join('\n'),
+      },
+    };
+    return {
+      replyHe: 'שמרתי את ההערה שלך בפרופיל ונתחשב בה בסריקה הבאה.',
+      updatedProfile: updated,
+    };
+  }
+}
+
+export interface JobCandidateInput {
+  tempId: string;
+  company: string;
+  title: string;
+  location: string;
+  description: string;
+}
+
+export interface ScoredJobResult {
+  tempId: string;
+  matchScore: number;
+  isRelevant: boolean;
+  hebrewSummary: string;
+  whyItFits: string[];
+  gapsOrWatchouts: string[];
+  detectedSkills: string[];
+  workModel: WorkModel;
+}
+
+function heuristicScoreJob(profile: CandidateProfile, job: JobCandidateInput): ScoredJobResult {
+  const haystack = `${job.title} ${job.location} ${job.description}`.toLowerCase();
+  const skills = profile.skills.length > 0 ? profile.skills : [];
+  const matchedSkills = skills.filter((s) => haystack.includes(s.toLowerCase()));
+  const roleTokens = [...profile.preferences.targetRoles, profile.currentTitle]
+    .join(' ')
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((w) => w.length > 2);
+  const titleHits = roleTokens.filter((t) => job.title.toLowerCase().includes(t)).length;
+
+  let score = 38;
+  score += Math.min(35, matchedSkills.length * 8);
+  score += Math.min(25, titleHits * 12);
+  score = Math.max(10, Math.min(95, score));
+
+  let workModel: WorkModel = 'unknown';
+  if (haystack.includes('hybrid') || haystack.includes('היבריד')) workModel = 'hybrid';
+  else if (haystack.includes('remote') || haystack.includes('מרחוק') || haystack.includes('מהבית')) workModel = 'remote';
+  else if (haystack.includes('on-site') || haystack.includes('onsite') || haystack.includes('משרד')) workModel = 'onsite';
+
+  return {
+    tempId: job.tempId,
+    matchScore: score,
+    isRelevant: score >= 55,
+    hebrewSummary: `משרת ${job.title} בחברת ${job.company} (${job.location}). זוהו ${matchedSkills.length} מיומנויות תואמות מקורות החיים שלך. (תקציר בסיסי — חבר מפתח Gemini API לתקציר AI מלא).`,
+    whyItFits:
+      matchedSkills.length > 0
+        ? [`התאמה בטכנולוגיות: ${matchedSkills.slice(0, 4).join(', ')}`]
+        : ['התאמה כללית לכותרת התפקיד'],
+    gapsOrWatchouts: ['מומלץ להזין מפתח Gemini API לניתוח פערים עמוק'],
+    detectedSkills: matchedSkills,
+    workModel,
+  };
+}
+
+export async function scoreAndSummarizeJobsBatch(
+  profile: CandidateProfile,
+  jobs: JobCandidateInput[],
+): Promise<ScoredJobResult[]> {
+  if (jobs.length === 0) return [];
+  if (!getEffectiveGeminiApiKey()) {
+    return jobs.map((j) => heuristicScoreJob(profile, j));
+  }
+
+  const prompt = `אתה מסנן משרות עבור מועמד/ת בישראל. העריך עד כמה כל משרה רלוונטית למועמד על בסיס קורות החיים והעדפותיו המלאות (כולל שכר, אזור, מודל עבודה, חברות חסומות ותנאי סף).
+
+פרופיל המועמד והעדפותיו:
+${JSON.stringify({
+  currentTitle: profile.currentTitle,
+  yearsOfExperience: profile.yearsOfExperience,
+  skills: profile.skills,
+  summary: profile.summary,
+  preferences: profile.preferences,
+  rawSnippet: profile.rawCvText.slice(0, 3000),
+})}
+
+המשרות לבדיקה:
+${JSON.stringify(
+  jobs.map((j) => ({
+    tempId: j.tempId,
+    company: j.company,
+    title: j.title,
+    location: j.location,
+    description: j.description.slice(0, 2200),
+  })),
+)}
+
+לכל משרה החזר:
+- matchScore: ציון התאמה 0-100 (קשוח ואמיתי; אם חברה ברשימת blockedCompanies או מפרה dealBreaker תן ציון <= 20 ו-isRelevant=false)
+- isRelevant: boolean
+- hebrewSummary: תקציר קצר, חד וברור בעברית (2-3 משפטים: מה עושים בתפקיד, סביבה טכנולוגית, דגשים חשובים)
+- whyItFits: מערך של 2-3 נקודות קצרות בעברית למה המשרה מתאימה למועמד
+- gapsOrWatchouts: מערך של 1-3 נקודות כנות בעברית על פערים/דרישות שחסרות בקו"ח או דברים שכדאי לשים לב אליהם
+- detectedSkills: טכנולוגיות/מיומנויות מרכזיות מהמשרה
+- workModel: "remote" | "hybrid" | "onsite" | "unknown"
+
+החזר JSON במבנה:
+{
+  "results": [
+    {
+      "tempId": "string",
+      "matchScore": number,
+      "isRelevant": boolean,
+      "hebrewSummary": "string",
+      "whyItFits": ["string"],
+      "gapsOrWatchouts": ["string"],
+      "detectedSkills": ["string"],
+      "workModel": "remote" | "hybrid" | "onsite" | "unknown"
+    }
+  ]
+}`;
+
+  try {
+    const parsed = await callGeminiJson<{ results: ScoredJobResult[] }>(prompt);
+    const map = new Map((parsed.results || []).map((r) => [r.tempId, r]));
+    return jobs.map((j) => map.get(j.tempId) || heuristicScoreJob(profile, j));
+  } catch (err) {
+    console.warn('[Gemini] scoreAndSummarizeJobsBatch fell back:', err);
+    return jobs.map((j) => heuristicScoreJob(profile, j));
+  }
+}
+
+export async function generateTailoredApplicationPack(
+  profile: CandidateProfile,
+  job: JobPosting,
+  extraQuestions: string[] = [],
+  methodUsed = 'prepared',
+): Promise<ApplicationPack> {
+  const jobLang = detectLanguage(job.description || job.title);
+  const packId = uuidv4();
+  let tailoredData: TailoredCvData = {
+    headline: profile.currentTitle || job.title,
+    summary: profile.summary,
+    highlightedSkills: profile.skills,
+    experience: profile.experience,
+    education: profile.education,
+  };
+  let coverLetter =
+    jobLang === 'he'
+      ? `שלום רב,\n\nאשמח להגיש מועמדות למשרת ${job.title} ב-${job.company}. הניסיון שלי ב-${profile.skills.slice(0, 5).join(', ')} משתלב מצוין עם דרישות התפקיד.\n\nבברכה,\n${profile.fullName}`
+      : `Dear ${job.company} Hiring Team,\n\nI am excited to apply for the ${job.title} position. With my background in ${profile.skills.slice(0, 5).join(', ')}, I am confident I can contribute immediately to your team.\n\nBest regards,\n${profile.fullName}`;
+
+  let screeningAnswers: ScreeningAnswer[] = [
+    {
+      question: jobLang === 'he' ? 'זמינות לתחילת עבודה / הודעה מוקדמת' : 'Notice period / Availability',
+      answer: profile.preferences.noticePeriod || (jobLang === 'he' ? 'גמיש / בהתאם לתיאום' : 'Flexible / Standard notice period'),
+    },
+    {
+      question: jobLang === 'he' ? 'ציפיות שכר' : 'Salary expectations',
+      answer: profile.preferences.salaryMinNis
+        ? `${profile.preferences.salaryMinNis.toLocaleString()} NIS gross/month`
+        : 'Competitive / Open to discuss',
+    },
+  ];
+
+  if (getEffectiveGeminiApiKey()) {
+    interface TailoredPackResponse {
+      tailoredCv: TailoredCvData;
+      coverLetter: string;
+      screeningAnswers: ScreeningAnswer[];
+    }
+
+    const prompt = `אתה עורך קורות חיים מקצועי ומגייס טכנולוגי.
+המשימה: להתאים את קורות החיים של המועמד ספציפית למשרה המצורפת, לנסח מכתב מקדים ממוקד, ולענות על שאלות סינון נפוצות ושאלות ספציפיות לטופס.
+
+כלל ברזל של אמינות:
+- אסור בתכלית האיסור להמציא מעסיקים, תפקידים, תאריכים, תארים או טכנולוגיות שהמועמד לא מכיר!
+- התאם את הנוסח באמצעות הדגשת ניסיון אמיתי קיים, סידור מחדש של מיומנויות רלוונטיות, וניסוח תמצית מקצועית שמדברת בשפה של המשרה.
+- שפת קורות החיים המותאמים ומכתב המקדים: ${jobLang === 'he' ? 'עברית' : 'אנגלית (תואם לשפת המשרה)'}.
+
+פרופיל המועמד המלא:
+${JSON.stringify({
+  fullName: profile.fullName,
+  currentTitle: profile.currentTitle,
+  summary: profile.summary,
+  skills: profile.skills,
+  experience: profile.experience,
+  education: profile.education,
+  preferences: profile.preferences,
+  rawCvText: profile.rawCvText.slice(0, 6000),
+})}
+
+המשרה:
+חברה: ${job.company}
+כותרת: ${job.title}
+מיקום: ${job.location}
+תיאור המשרה:
+${job.description.slice(0, 4500)}
+
+שאלות סינון נוספות מהטופס (אם קיימות):
+${JSON.stringify(extraQuestions)}
+
+החזר JSON תקין במבנה:
+{
+  "tailoredCv": {
+    "headline": "string",
+    "summary": "string",
+    "highlightedSkills": ["string"],
+    "experience": [{"role": "string", "company": "string", "period": "string", "highlights": ["string"]}],
+    "education": [{"degree": "string", "institution": "string", "year": "string"}]
+  },
+  "coverLetter": "string",
+  "screeningAnswers": [
+    {"question": "string", "answer": "string"}
+  ]
+}`;
+
+    try {
+      const generated = await callGeminiJson<TailoredPackResponse>(prompt);
+      if (generated.tailoredCv) {
+        tailoredData = {
+          headline: generated.tailoredCv.headline || tailoredData.headline,
+          summary: generated.tailoredCv.summary || tailoredData.summary,
+          highlightedSkills:
+            generated.tailoredCv.highlightedSkills?.length > 0
+              ? generated.tailoredCv.highlightedSkills
+              : tailoredData.highlightedSkills,
+          experience:
+            generated.tailoredCv.experience?.length > 0 ? generated.tailoredCv.experience : tailoredData.experience,
+          education:
+            generated.tailoredCv.education?.length > 0 ? generated.tailoredCv.education : tailoredData.education,
+        };
+      }
+      if (generated.coverLetter) coverLetter = generated.coverLetter;
+      if (Array.isArray(generated.screeningAnswers) && generated.screeningAnswers.length > 0) {
+        screeningAnswers = generated.screeningAnswers;
+      }
+    } catch (err) {
+      console.warn('[Gemini] generateTailoredApplicationPack fell back:', err);
+    }
+  }
+
+  const html = renderTailoredCvHtml(profile, tailoredData, jobLang);
+  const fileBase = `cv_${job.company}_${job.id.slice(0, 8)}`;
+  const pdfResult = await generateTailoredCvPdf(html, fileBase, paths.tailoredDir);
+
+  return {
+    id: packId,
+    jobId: job.id,
+    tailoredCvHtml: html,
+    tailoredCvPdfPath: pdfResult.pdfPath || pdfResult.htmlPath,
+    coverLetter,
+    coverLetterLang: jobLang,
+    screeningAnswers,
+    methodUsed,
+    createdAt: new Date().toISOString(),
+  };
+}

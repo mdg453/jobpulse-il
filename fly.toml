@@ -1,0 +1,20 @@
+app = "jobpulse-il-personal"
+primary_region = "fra"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  PORT = "3001"
+  DATA_DIR = "/app/data"
+  CORS_ORIGIN = "*"
+
+[http_service]
+  internal_port = 3001
+  force_https = true
+  auto_stop_machines = "off"
+  min_machines_running = 1
+
+[[mounts]]
+  source = "jobpulse_data"
+  destination = "/app/data"

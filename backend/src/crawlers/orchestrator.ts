@@ -1,0 +1,300 @@
+import { v4 as uuidv4 } from 'uuid';
+import {
+  createCrawlRun,
+  finishCrawlRun,
+  getExistingDedupKeys,
+  getProfile,
+  getSettings,
+  listSources,
+  updateSourceCrawlStatus,
+  upsertJob,
+} from '../db/database.js';
+import { scoreAndSummarizeJobsBatch } from '../services/geminiService.js';
+import { sseBus } from '../services/sseBus.js';
+import type { CandidateProfile, CompanySource, CrawlRun, CrawlSourceStat, JobPosting } from '../../../shared/types.js';
+import { crawlAshby } from './ashby.js';
+import { crawlComeet } from './comeet.js';
+import { crawlGreenhouse } from './greenhouse.js';
+import { crawlCustomCareerUrl, crawlDrushim, crawlRemotive, crawlSecretTelAviv } from './israeliBoards.js';
+import { crawlLever } from './lever.js';
+import { crawlLinkedInPublic } from './linkedinPublic.js';
+import { normalizeDedupKey, type AdapterContext, type RawJob } from './types.js';
+import { crawlWorkable } from './workable.js';
+
+let activeCrawl = false;
+
+export function isCrawlRunning(): boolean {
+  return activeCrawl;
+}
+
+async function runWithConcurrency<T>(tasks: Array<() => Promise<T>>, concurrency = 6): Promise<T[]> {
+  const results: T[] = [];
+  let idx = 0;
+  const workers = Array.from({ length: Math.min(concurrency, tasks.length) }, async () => {
+    while (idx < tasks.length) {
+      const current = idx++;
+      results[current] = await tasks[current]();
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
+function deriveSearchKeywords(profile: CandidateProfile | null): string[] {
+  if (!profile) return ['Software Engineer'];
+  const kws: string[] = [];
+  if (profile.preferences.targetRoles.length > 0) {
+    kws.push(...profile.preferences.targetRoles.slice(0, 2));
+  } else if (profile.currentTitle) {
+    kws.push(profile.currentTitle);
+  }
+  if (kws.length === 0 && profile.skills.length > 0) {
+    kws.push(profile.skills.slice(0, 2).join(' '));
+  }
+  return kws.length > 0 ? kws : ['Software Engineer'];
+}
+
+function preFilterByProfile(raw: RawJob, profile: CandidateProfile | null): boolean {
+  if (!profile) return true;
+
+  const blocked = profile.preferences.blockedCompanies.map((c) => c.toLowerCase().trim()).filter(Boolean);
+  if (blocked.some((b) => raw.company.toLowerCase().includes(b))) return false;
+
+  const roleKeywords = [
+    ...profile.preferences.targetRoles,
+    profile.currentTitle,
+    ...profile.skills.slice(0, 12),
+  ]
+    .join(' ')
+    .toLowerCase()
+    .split(/[\s,;/|]+/)
+    .filter((w) => w.length >= 2);
+
+  if (roleKeywords.length === 0) return true;
+  const hay = `${raw.title} ${raw.description.slice(0, 1500)}`.toLowerCase();
+  return roleKeywords.some((kw) => hay.includes(kw));
+}
+
+async function crawlSingleSource(source: CompanySource, ctx: AdapterContext): Promise<{
+  stat: CrawlSourceStat;
+  jobs: RawJob[];
+}> {
+  try {
+    let res: { total: number; jobs: RawJob[] };
+    switch (source.atsType) {
+      case 'greenhouse':
+        res = await crawlGreenhouse(ctx);
+        break;
+      case 'lever':
+        res = await crawlLever(ctx);
+        break;
+      case 'ashby':
+        res = await crawlAshby(ctx);
+        break;
+      case 'workable':
+        res = await crawlWorkable(ctx);
+        break;
+      case 'comeet':
+        res = await crawlComeet(ctx);
+        break;
+      case 'linkedin':
+        res = await crawlLinkedInPublic(ctx);
+        break;
+      case 'drushim':
+        res = await crawlDrushim(ctx);
+        break;
+      case 'secret_tel_aviv':
+        res = await crawlSecretTelAviv(ctx);
+        break;
+      case 'remotive':
+        res = await crawlRemotive(ctx);
+        break;
+      case 'custom_url':
+        res = await crawlCustomCareerUrl(ctx);
+        break;
+      default:
+        res = { total: 0, jobs: [] };
+    }
+
+    updateSourceCrawlStatus(source.id, 'ok', res.jobs.length);
+    return {
+      stat: {
+        sourceId: source.id,
+        name: source.name,
+        atsType: source.atsType,
+        fetched: res.total,
+        within24h: res.jobs.length,
+        matched: 0,
+        status: 'ok',
+      },
+      jobs: res.jobs,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    const isSoftLimit = msg.includes('הגביל') || msg.includes('התחברות') || msg.includes('429');
+    updateSourceCrawlStatus(source.id, isSoftLimit ? 'warning' : 'error', 0, msg);
+    return {
+      stat: {
+        sourceId: source.id,
+        name: source.name,
+        atsType: source.atsType,
+        fetched: 0,
+        within24h: 0,
+        matched: 0,
+        status: isSoftLimit ? 'warning' : 'error',
+        error: msg,
+      },
+      jobs: [],
+    };
+  }
+}
+
+export async function runLiveCrawl(): Promise<CrawlRun> {
+  if (activeCrawl) {
+    throw new Error('סריקה כבר רצה כרגע ברקע');
+  }
+
+  activeCrawl = true;
+  const runId = uuidv4();
+  const startedAt = new Date().toISOString();
+  const run: CrawlRun = {
+    id: runId,
+    startedAt,
+    status: 'running',
+    totalFetched: 0,
+    within24hCount: 0,
+    matchedCount: 0,
+    sourceStats: [],
+  };
+  createCrawlRun(run);
+  sseBus.emit('crawl_started', { runId, startedAt });
+
+  try {
+    const settings = getSettings();
+    const profile = getProfile();
+    const enabledSources = listSources().filter((s) => s.enabled);
+    const searchKeywords = deriveSearchKeywords(profile);
+    const existingMap = getExistingDedupKeys();
+
+    let completedCount = 0;
+    const tasks = enabledSources.map((source) => async () => {
+      const ctx: AdapterContext = {
+        source,
+        freshnessHours: settings.freshnessHours || 24,
+        includeRemoteGlobal: settings.includeRemoteGlobal,
+        searchKeywords,
+      };
+      const outcome = await crawlSingleSource(source, ctx);
+      completedCount++;
+      sseBus.emit('crawl_progress', {
+        runId,
+        completed: completedCount,
+        total: enabledSources.length,
+        sourceName: source.name,
+        found24h: outcome.jobs.length,
+      });
+      return outcome;
+    });
+
+    const outcomes = await runWithConcurrency(tasks, 6);
+    const allFreshJobs: RawJob[] = [];
+    for (const o of outcomes) {
+      run.totalFetched += o.stat.fetched;
+      run.within24hCount += o.stat.within24h;
+      run.sourceStats.push(o.stat);
+      allFreshJobs.push(...o.jobs);
+    }
+
+    // Deduplicate across sources & against existing DB
+    const dedupedNew: Array<{ raw: RawJob; dedupKey: string }> = [];
+    const batchSeen = new Set<string>();
+
+    for (const raw of allFreshJobs) {
+      const key = normalizeDedupKey(raw.company, raw.title, raw.url);
+      if (batchSeen.has(key) || existingMap.has(key)) continue;
+      batchSeen.add(key);
+      if (!preFilterByProfile(raw, profile)) continue;
+      dedupedNew.push({ raw, dedupKey: key });
+    }
+
+    // Score & summarize in batches of 8 via Gemini (or deterministic fallback)
+    const nowIso = new Date().toISOString();
+    const candidatesToScore = dedupedNew.slice(0, 64);
+
+    for (let i = 0; i < candidatesToScore.length; i += 8) {
+      const slice = candidatesToScore.slice(i, i + 8);
+      const scored = profile
+        ? await scoreAndSummarizeJobsBatch(
+            profile,
+            slice.map((item, idx) => ({
+              tempId: String(idx),
+              company: item.raw.company,
+              title: item.raw.title,
+              location: item.raw.location,
+              description: item.raw.description,
+            })),
+          )
+        : slice.map((item, idx) => ({
+            tempId: String(idx),
+            matchScore: 60,
+            isRelevant: true,
+            hebrewSummary: `משרה חדשה ב-${item.raw.company}: ${item.raw.title} (${item.raw.location}). העלה קורות חיים לניתוח התאמה אישי.`,
+            whyItFits: ['פורסמה ב-24 השעות האחרונות'],
+            gapsOrWatchouts: ['טרם הועלו קורות חיים לדירוג מדויק'],
+            detectedSkills: [],
+            workModel: item.raw.workModel,
+          }));
+
+      slice.forEach((item, idx) => {
+        const s = scored[idx];
+        const job: JobPosting = {
+          id: uuidv4(),
+          dedupKey: item.dedupKey,
+          externalId: item.raw.externalId,
+          source: item.raw.source,
+          atsType: item.raw.atsType,
+          company: item.raw.company,
+          title: item.raw.title,
+          location: item.raw.location,
+          workModel: s.workModel !== 'unknown' ? s.workModel : item.raw.workModel,
+          publishedAt: item.raw.publishedAt,
+          firstSeenAt: nowIso,
+          isExactTimestamp: item.raw.isExactTimestamp,
+          url: item.raw.url,
+          applyUrl: item.raw.applyUrl,
+          applyEmail: item.raw.applyEmail,
+          description: item.raw.description,
+          matchScore: s.matchScore,
+          isRelevant: s.isRelevant && s.matchScore >= settings.minMatchScore,
+          hebrewSummary: s.hebrewSummary,
+          whyItFits: s.whyItFits,
+          gapsOrWatchouts: s.gapsOrWatchouts,
+          detectedSkills: s.detectedSkills,
+          userDecision: 'pending',
+          applicationStatus: 'none',
+          updatedAt: nowIso,
+        };
+        const saved = upsertJob(job);
+        if (saved.isRelevant) {
+          run.matchedCount++;
+          sseBus.emit('job_discovered', { job: saved });
+        }
+      });
+    }
+
+    run.status = 'completed';
+    run.finishedAt = new Date().toISOString();
+    finishCrawlRun(run);
+    sseBus.emit('crawl_finished', { run });
+    return run;
+  } catch (err) {
+    run.status = 'failed';
+    run.error = err instanceof Error ? err.message : String(err);
+    run.finishedAt = new Date().toISOString();
+    finishCrawlRun(run);
+    sseBus.emit('crawl_finished', { run });
+    throw err;
+  } finally {
+    activeCrawl = false;
+  }
+}

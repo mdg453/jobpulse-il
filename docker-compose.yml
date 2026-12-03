@@ -1,0 +1,18 @@
+services:
+  jobpulse:
+    build: .
+    ports:
+      - "3001:3001"
+    environment:
+      - PORT=3001
+      - DATA_DIR=/app/data
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - BACKEND_ACCESS_TOKEN=${BACKEND_ACCESS_TOKEN:-}
+      - CORS_ORIGIN=*
+      - CRAWL_INTERVAL_MINUTES=30
+    volumes:
+      - jobpulse_data:/app/data
+    restart: unless-stopped
+
+volumes:
+  jobpulse_data:

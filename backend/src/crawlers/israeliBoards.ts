@@ -1,0 +1,270 @@
+import * as cheerio from 'cheerio';
+import {
+  extractEmailFromText,
+  fetchWithTimeout,
+  inferWorkModel,
+  isWithinFreshnessWindow,
+  matchesIsraelOrRemote,
+  stripHtml,
+  type AdapterContext,
+  type RawJob,
+} from './types.js';
+
+export function parseHebrewRelativeDate(text: string, nowMs = Date.now()): { iso: string; isExact: boolean } | null {
+  const clean = text.trim();
+  if (!clean) return null;
+
+  if (clean.includes('עכשיו') || clean.includes('היום') || clean.includes('בדקות')) {
+    return { iso: new Date(nowMs - 30 * 60 * 1000).toISOString(), isExact: true };
+  }
+  const minMatch = clean.match(/לפני\s+(\d+)\s+דק/);
+  if (minMatch) {
+    return { iso: new Date(nowMs - Number(minMatch[1]) * 60 * 1000).toISOString(), isExact: true };
+  }
+  const hourMatch = clean.match(/לפני\s+(\d+)\s+שע/);
+  if (hourMatch) {
+    return { iso: new Date(nowMs - Number(hourMatch[1]) * 3600 * 1000).toISOString(), isExact: true };
+  }
+  if (clean.includes('שעה')) {
+    return { iso: new Date(nowMs - 3600 * 1000).toISOString(), isExact: true };
+  }
+  if (clean.includes('אתמול')) {
+    return { iso: new Date(nowMs - 24 * 3600 * 1000).toISOString(), isExact: false };
+  }
+  const dayMatch = clean.match(/לפני\s+(\d+)\s+ימ/);
+  if (dayMatch) {
+    return { iso: new Date(nowMs - Number(dayMatch[1]) * 24 * 3600 * 1000).toISOString(), isExact: true };
+  }
+
+  const dateMatch = clean.match(/(\d{1,2})[./](\d{1,2})[./](\d{2,4})/);
+  if (dateMatch) {
+    const day = Number(dateMatch[1]);
+    const month = Number(dateMatch[2]) - 1;
+    let year = Number(dateMatch[3]);
+    if (year < 100) year += 2000;
+    const d = new Date(year, month, day);
+    return { iso: d.toISOString(), isExact: false };
+  }
+  return null;
+}
+
+export function parseDrushimHtml(html: string, freshnessHours: number): { total: number; jobs: RawJob[] } {
+  const $ = cheerio.load(html);
+  const items = $('.job-item, .job-item-main, [data-job-id], article.job').toArray();
+  const jobs: RawJob[] = [];
+
+  for (const el of items) {
+    const node = $(el);
+    const titleEl = node.find('h2 a, h3 a, .job-title a, a[href*="/job/"]').first();
+    const title = titleEl.text().trim() || node.find('h2, h3, .job-title').first().text().trim();
+    const href = titleEl.attr('href') || '';
+    if (!title || !href) continue;
+
+    const url = href.startsWith('http') ? href : `https://www.drushim.co.il${href.startsWith('/') ? '' : '/'}${href}`;
+    const company = node.find('.company-name, .job-company, .employer-name').first().text().trim() || 'מעסיק בדרושים';
+    const location = node.find('.job-location, .location').first().text().trim() || 'ישראל';
+    const dateText = node.find('.job-date, .date, time').first().text().trim() || node.text();
+    const parsedDate = parseHebrewRelativeDate(dateText);
+
+    if (parsedDate && !isWithinFreshnessWindow(parsedDate.iso, freshnessHours)) continue;
+
+    const desc = node.text().replace(/\s+/g, ' ').trim();
+    const idMatch = url.match(/\/job\/(\d+)/);
+
+    jobs.push({
+      externalId: idMatch?.[1] || url,
+      source: 'Drushim.co.il',
+      atsType: 'drushim',
+      company,
+      title,
+      location,
+      workModel: inferWorkModel(location, desc),
+      publishedAt: parsedDate?.iso || new Date().toISOString(),
+      isExactTimestamp: parsedDate?.isExact ?? false,
+      url,
+      applyUrl: url,
+      applyEmail: extractEmailFromText(desc),
+      description: desc,
+    });
+  }
+
+  return { total: items.length, jobs };
+}
+
+export async function crawlDrushim(ctx: AdapterContext): Promise<{ total: number; jobs: RawJob[] }> {
+  const kw = ctx.searchKeywords[0] || '';
+  const url = kw
+    ? `https://www.drushim.co.il/jobs/search/?q=${encodeURIComponent(kw)}&ssaen=1`
+    : 'https://www.drushim.co.il/jobs/search/';
+  const res = await fetchWithTimeout(url);
+  if (!res.ok) throw new Error(`Drushim HTTP ${res.status}`);
+  const html = await res.text();
+  return parseDrushimHtml(html, ctx.freshnessHours);
+}
+
+export async function crawlSecretTelAviv(ctx: AdapterContext): Promise<{ total: number; jobs: RawJob[] }> {
+  const wpEndpoint = 'https://jobs.secrettelaviv.com/wp-json/wp/v2/job-listings?per_page=40';
+  const res = await fetchWithTimeout(wpEndpoint);
+  if (res.ok) {
+    const items = (await res.json()) as Array<{
+      id: number;
+      date_gmt?: string;
+      date?: string;
+      link: string;
+      title?: { rendered?: string };
+      content?: { rendered?: string };
+    }>;
+    if (Array.isArray(items)) {
+      const jobs: RawJob[] = [];
+      for (const item of items) {
+        const pub = item.date_gmt ? `${item.date_gmt}Z` : item.date || '';
+        if (!pub || !isWithinFreshnessWindow(pub, ctx.freshnessHours)) continue;
+        const title = stripHtml(item.title?.rendered || '');
+        const desc = stripHtml(item.content?.rendered || '');
+        jobs.push({
+          externalId: String(item.id),
+          source: 'Secret Tel Aviv',
+          atsType: 'secret_tel_aviv',
+          company: 'Secret Tel Aviv Listing',
+          title,
+          location: 'Tel Aviv / Israel',
+          workModel: inferWorkModel('Tel Aviv', desc),
+          publishedAt: new Date(pub).toISOString(),
+          isExactTimestamp: true,
+          url: item.link,
+          applyUrl: item.link,
+          applyEmail: extractEmailFromText(desc),
+          description: desc || title,
+        });
+      }
+      return { total: items.length, jobs };
+    }
+  }
+
+  // HTML fallback
+  const htmlRes = await fetchWithTimeout(ctx.source.url);
+  if (!htmlRes.ok) throw new Error(`Secret Tel Aviv HTTP ${htmlRes.status}`);
+  const html = await htmlRes.text();
+  const $ = cheerio.load(html);
+  const jobs: RawJob[] = [];
+  $('li.job_listing, article.job_listing').each((_, el) => {
+    const node = $(el);
+    const title = node.find('h3, .position h3').first().text().trim();
+    const company = node.find('.company strong').first().text().trim() || 'Tel Aviv Tech';
+    const location = node.find('.location').first().text().trim() || 'Tel Aviv';
+    const href = node.find('a').first().attr('href') || '';
+    const dt = node.find('time').first().attr('datetime') || '';
+    if (!title || !href) return;
+    if (dt && !isWithinFreshnessWindow(dt, Math.max(ctx.freshnessHours, 30))) return;
+    jobs.push({
+      externalId: href,
+      source: 'Secret Tel Aviv',
+      atsType: 'secret_tel_aviv',
+      company,
+      title,
+      location,
+      workModel: inferWorkModel(location, title),
+      publishedAt: dt ? new Date(dt).toISOString() : new Date().toISOString(),
+      isExactTimestamp: Boolean(dt),
+      url: href,
+      applyUrl: href,
+      description: `${title} at ${company} (${location})`,
+    });
+  });
+  return { total: jobs.length, jobs };
+}
+
+export async function crawlRemotive(ctx: AdapterContext): Promise<{ total: number; jobs: RawJob[] }> {
+  const kw = ctx.searchKeywords[0] || '';
+  const endpoint = kw
+    ? `https://remotive.com/api/remote-jobs?search=${encodeURIComponent(kw)}&limit=50`
+    : 'https://remotive.com/api/remote-jobs?limit=50';
+  const res = await fetchWithTimeout(endpoint);
+  if (!res.ok) throw new Error(`Remotive HTTP ${res.status}`);
+  const json = (await res.json()) as {
+    jobs?: Array<{
+      id: number;
+      url: string;
+      title: string;
+      company_name: string;
+      publication_date: string;
+      candidate_required_location: string;
+      description: string;
+    }>;
+  };
+  const list = json.jobs || [];
+  const jobs: RawJob[] = [];
+  for (const j of list) {
+    if (!j.publication_date || !isWithinFreshnessWindow(j.publication_date, ctx.freshnessHours)) continue;
+    const loc = j.candidate_required_location || 'Worldwide';
+    const desc = stripHtml(j.description || '');
+    if (!matchesIsraelOrRemote(loc, desc, ctx.includeRemoteGlobal)) continue;
+
+    jobs.push({
+      externalId: String(j.id),
+      source: 'Remotive Remote',
+      atsType: 'remotive',
+      company: j.company_name,
+      title: j.title,
+      location: loc,
+      workModel: 'remote',
+      publishedAt: new Date(j.publication_date).toISOString(),
+      isExactTimestamp: true,
+      url: j.url,
+      applyUrl: j.url,
+      applyEmail: extractEmailFromText(desc),
+      description: desc,
+    });
+  }
+  return { total: list.length, jobs };
+}
+
+export async function crawlCustomCareerUrl(ctx: AdapterContext): Promise<{ total: number; jobs: RawJob[] }> {
+  const res = await fetchWithTimeout(ctx.source.url);
+  if (!res.ok) throw new Error(`Custom URL HTTP ${res.status}`);
+  const html = await res.text();
+  const $ = cheerio.load(html);
+  const jobs: RawJob[] = [];
+  const seen = new Set<string>();
+
+  $('a[href]').each((_, el) => {
+    const href = $(el).attr('href') || '';
+    const text = $(el).text().replace(/\s+/g, ' ').trim();
+    const lowerHref = href.toLowerCase();
+    const looksLikeJob =
+      (lowerHref.includes('job') ||
+        lowerHref.includes('career') ||
+        lowerHref.includes('position') ||
+        lowerHref.includes('opening') ||
+        lowerHref.includes('role')) &&
+      text.length >= 4 &&
+      text.length <= 90;
+    if (!looksLikeJob) return;
+
+    let fullUrl = href;
+    try {
+      fullUrl = new URL(href, ctx.source.url).toString();
+    } catch {
+      return;
+    }
+    if (seen.has(fullUrl)) return;
+    seen.add(fullUrl);
+
+    jobs.push({
+      externalId: fullUrl,
+      source: `Custom • ${ctx.source.name}`,
+      atsType: 'custom_url',
+      company: ctx.source.name,
+      title: text,
+      location: 'Israel',
+      workModel: inferWorkModel('', text),
+      publishedAt: new Date().toISOString(),
+      isExactTimestamp: false,
+      url: fullUrl,
+      applyUrl: fullUrl,
+      description: `${text} — ${ctx.source.name} (${fullUrl})`,
+    });
+  });
+
+  return { total: jobs.length, jobs: jobs.slice(0, 40) };
+}

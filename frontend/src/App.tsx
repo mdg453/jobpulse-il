@@ -1,0 +1,248 @@
+import { useCallback, useEffect, useState } from 'react';
+import { api, useEventStream } from './api/client';
+import { ApplicationsTracker } from './components/ApplicationsTracker';
+import { JobDetailModal } from './components/JobDetailModal';
+import { JobFeed } from './components/JobFeed';
+import { Layout, type NavTab } from './components/Layout';
+import { ProfileAndInterview } from './components/ProfileAndInterview';
+import { SettingsPage } from './components/SettingsPage';
+import { SourcesAndCrawler } from './components/SourcesAndCrawler';
+import type {
+  AppSettings,
+  CandidateProfile,
+  ChatMessage,
+  ClarifyingQuestion,
+  CompanySource,
+  CrawlRun,
+  JobPosting,
+  SsePayload,
+  UserDecision,
+} from '../../shared/types';
+
+export function App() {
+  const [activeTab, setActiveTab] = useState<NavTab>('jobs');
+  const [profile, setProfile] = useState<CandidateProfile | null>(null);
+  const [questions, setQuestions] = useState<ClarifyingQuestion[]>([]);
+  const [chat, setChat] = useState<ChatMessage[]>([]);
+  const [jobs, setJobs] = useState<JobPosting[]>([]);
+  const [sources, setSources] = useState<CompanySource[]>([]);
+  const [runs, setRuns] = useState<CrawlRun[]>([]);
+  const [settings, setSettings] = useState<AppSettings | null>(null);
+  const [hoursFilter, setHoursFilter] = useState(24);
+  const [crawlerRunning, setCrawlerRunning] = useState(false);
+  const [crawlProgressText, setCrawlProgressText] = useState('');
+  const [lastCrawlAt, setLastCrawlAt] = useState<string | null>(null);
+  const [modalJobId, setModalJobId] = useState<string | null>(null);
+  const [sseRefreshKey, setSseRefreshKey] = useState(0);
+  const [connectionError, setConnectionError] = useState<string | null>(null);
+
+  const loadAll = useCallback(async (hours = hoursFilter) => {
+    try {
+      setConnectionError(null);
+      const [healthRes, profRes, jobsRes, srcRes, runsRes, setRes] = await Promise.all([
+        api.health(),
+        api.getProfileBundle(),
+        api.listJobs({ hours, decision: 'all' }),
+        api.listSources(),
+        api.getCrawlRuns(),
+        api.getSettings(),
+      ]);
+      setProfile(profRes.profile);
+      setQuestions(profRes.questions);
+      setChat(profRes.chat);
+      setJobs(jobsRes.jobs);
+      setSources(srcRes.sources);
+      setRuns(runsRes.runs);
+      setSettings(setRes.settings);
+      setCrawlerRunning(healthRes.crawlerRunning);
+      setLastCrawlAt(healthRes.lastCrawlAt);
+
+      if (!profRes.profile && jobsRes.jobs.length === 0) {
+        setActiveTab('profile');
+      }
+    } catch (err) {
+      setConnectionError(
+        err instanceof Error
+          ? err.message
+          : 'לא ניתן להתחבר לשרת הסריקה. בדוק שהשרת רץ או הגדר כתובת שרת בהגדרות.',
+      );
+    }
+  }, [hoursFilter]);
+
+  useEffect(() => {
+    void loadAll(hoursFilter);
+  }, [hoursFilter, loadAll]);
+
+  const handleSseEvent = useCallback((evt: SsePayload) => {
+    if (evt.type === 'crawl_started') {
+      setCrawlerRunning(true);
+      setCrawlProgressText('מתחיל סריקה חיה...');
+    } else if (evt.type === 'crawl_progress') {
+      const completed = Number(evt.data.completed || 0);
+      const total = Number(evt.data.total || 0);
+      const sourceName = String(evt.data.sourceName || '');
+      setCrawlProgressText(`סורק מקור ${completed}/${total}: ${sourceName}`);
+    } else if (evt.type === 'job_discovered') {
+      const newJob = evt.data.job as JobPosting | undefined;
+      if (newJob) {
+        setJobs((prev) => {
+          const exists = prev.some((j) => j.id === newJob.id);
+          return exists ? prev.map((j) => (j.id === newJob.id ? newJob : j)) : [newJob, ...prev];
+        });
+      }
+    } else if (evt.type === 'crawl_finished') {
+      setCrawlerRunning(false);
+      setCrawlProgressText('');
+      setLastCrawlAt(new Date().toISOString());
+      void loadAll();
+    } else if (evt.type === 'application_update') {
+      const updated = evt.data.job as JobPosting | undefined;
+      if (updated) {
+        setJobs((prev) => prev.map((j) => (j.id === updated.id ? updated : j)));
+      }
+    }
+  }, [loadAll]);
+
+  const sseConnected = useEventStream(handleSseEvent, sseRefreshKey);
+
+  async function handleTriggerCrawl() {
+    setCrawlerRunning(true);
+    setCrawlProgressText('שולח בקשת סריקה...');
+    try {
+      await api.runCrawl();
+    } catch (err) {
+      setCrawlerRunning(false);
+      setCrawlProgressText('');
+      setConnectionError(err instanceof Error ? err.message : 'שגיאה בהפעלת הסורק');
+    }
+  }
+
+  async function handleDecision(jobId: string, decision: UserDecision) {
+    const res = await api.setJobDecision(jobId, decision);
+    setJobs((prev) => prev.map((j) => (j.id === jobId ? res.job : j)));
+  }
+
+  async function handleApplyBatch(jobIds: string[]) {
+    await api.applyBatch(jobIds);
+    setActiveTab('applications');
+  }
+
+  async function handlePreparePack(jobId: string) {
+    await api.preparePack(jobId);
+    setModalJobId(jobId);
+  }
+
+  async function handleMarkSubmitted(jobId: string) {
+    const res = await api.setJobStatus(jobId, 'submitted', 'סומן ידנית כהוגש בהצלחה.');
+    setJobs((prev) => prev.map((j) => (j.id === jobId ? res.job : j)));
+  }
+
+  const pendingJobsCount = jobs.filter((j) => j.userDecision === 'pending').length;
+  const approvedCount = jobs.filter((j) => j.userDecision === 'approved').length;
+  const unansweredCount = questions.filter((q) => !q.answer).length;
+
+  return (
+    <Layout
+      activeTab={activeTab}
+      onSelectTab={setActiveTab}
+      pendingJobsCount={pendingJobsCount}
+      approvedCount={approvedCount}
+      unansweredCount={unansweredCount}
+      crawlerRunning={crawlerRunning}
+      crawlProgressText={crawlProgressText}
+      sseConnected={sseConnected}
+      lastCrawlAt={lastCrawlAt}
+      intervalMinutes={settings?.crawlIntervalMinutes || 30}
+      onTriggerCrawl={handleTriggerCrawl}
+      hasProfile={Boolean(profile)}
+    >
+      {connectionError && (
+        <div
+          role="alert"
+          className="card"
+          style={{
+            marginBottom: '1rem',
+            borderColor: 'var(--danger)',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: '0.75rem',
+          }}
+        >
+          <span>{connectionError}</span>
+          <button type="button" className="btn btn-sm" onClick={() => setActiveTab('settings')}>
+            הגדר חיבור שרת
+          </button>
+        </div>
+      )}
+
+      {activeTab === 'jobs' && (
+        <JobFeed
+          jobs={jobs}
+          hasProfile={Boolean(profile)}
+          onGoToProfile={() => setActiveTab('profile')}
+          onDecision={(id, d) => void handleDecision(id, d)}
+          onApplyBatch={(ids) => void handleApplyBatch(ids)}
+          onPreparePack={(id) => void handlePreparePack(id)}
+          onOpenDetail={(id) => setModalJobId(id)}
+          hoursFilter={hoursFilter}
+          onHoursFilterChange={setHoursFilter}
+        />
+      )}
+
+      {activeTab === 'profile' && (
+        <ProfileAndInterview
+          profile={profile}
+          questions={questions}
+          chat={chat}
+          onUpdated={(data) => {
+            if (data.profile) setProfile(data.profile);
+            if (data.questions) setQuestions(data.questions);
+            if (data.chat) setChat(data.chat);
+          }}
+          onStartScan={() => {
+            setActiveTab('jobs');
+            void handleTriggerCrawl();
+          }}
+        />
+      )}
+
+      {activeTab === 'applications' && (
+        <ApplicationsTracker
+          jobs={jobs}
+          onOpenDetail={(id) => setModalJobId(id)}
+          onMarkSubmitted={(id) => void handleMarkSubmitted(id)}
+          onRetryApply={(id) => void handleApplyBatch([id])}
+        />
+      )}
+
+      {activeTab === 'sources' && (
+        <SourcesAndCrawler
+          sources={sources}
+          runs={runs}
+          onRefresh={() => void loadAll()}
+          onTriggerCrawl={() => void handleTriggerCrawl()}
+          crawlerRunning={crawlerRunning}
+        />
+      )}
+
+      {activeTab === 'settings' && (
+        <SettingsPage
+          settings={settings}
+          onUpdated={setSettings}
+          onReconnectBackend={() => {
+            setSseRefreshKey((k) => k + 1);
+            void loadAll();
+          }}
+        />
+      )}
+
+      <JobDetailModal
+        jobId={modalJobId}
+        onClose={() => setModalJobId(null)}
+        onApprovedAndApply={(id) => void handleApplyBatch([id])}
+      />
+    </Layout>
+  );
+}
