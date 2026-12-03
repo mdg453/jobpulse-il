@@ -15,7 +15,7 @@ import { crawlWorkday } from './workday.js';
 export type AdapterResult = { total: number; jobs: RawJob[] };
 
 /** ATS types whose 404 means "wrong slug" and can be repaired by auto-discovery. */
-export const RESOLVABLE_ATS = new Set(['greenhouse', 'lever', 'ashby', 'workable', 'smartrecruiters', 'auto']);
+export const RESOLVABLE_ATS = new Set(['greenhouse', 'lever', 'ashby', 'workable', 'smartrecruiters', 'comeet', 'auto']);
 
 export async function runAdapter(ctx: AdapterContext): Promise<AdapterResult> {
   switch (ctx.source.atsType) {
@@ -76,7 +76,7 @@ export async function crawlWithAutoRepair(ctx: AdapterContext): Promise<CrawlWit
     const resolved = await resolveAtsForCompany(ctx.source.name, ctx.source.identifier);
     if (!resolved) {
       throw new Error(
-        `לא נמצא לוח משרות ציבורי (${msg}). החברה כנראה עברה למערכת גיוס אחרת — אפשר להוסיף את עמוד הקריירה שלה ידנית.`,
+        `לא נמצא לוח משרות ציבורי (${msg}). נבדקו מערכות הגיוס הנפוצות ועמוד הקריירה באתר החברה — כנראה מערכת גיוס פנימית.`,
       );
     }
 

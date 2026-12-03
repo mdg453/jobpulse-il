@@ -71,7 +71,7 @@ export function parseComeetPositions(
 
 export async function crawlComeet(ctx: AdapterContext): Promise<{ total: number; jobs: RawJob[] }> {
   // Supports either "uid:token" identifier for Comeet Careers API 2.0 or public Comeet careers URL
-  if (ctx.source.identifier.includes(':')) {
+  if (!ctx.source.identifier.startsWith('http') && ctx.source.identifier.includes(':')) {
     const [uid, token] = ctx.source.identifier.split(':');
     const apiUrl = `https://www.comeet.co/careers-api/2.0/company/${encodeURIComponent(uid)}/positions?token=${encodeURIComponent(token)}&details=true`;
     const res = await fetchWithTimeout(apiUrl);
@@ -85,7 +85,8 @@ export async function crawlComeet(ctx: AdapterContext): Promise<{ total: number;
     );
   }
 
-  const res = await fetchWithTimeout(ctx.source.url);
+  const pageUrl = ctx.source.identifier.startsWith('http') ? ctx.source.identifier : ctx.source.url;
+  const res = await fetchWithTimeout(pageUrl);
   if (!res.ok) throw new Error(`Comeet page HTTP ${res.status}`);
   const html = await res.text();
   const match = html.match(/COMPANY_POSITIONS_DATA\s*=\s*(\[[\s\S]*?\]);/);
@@ -101,7 +102,7 @@ export async function crawlComeet(ctx: AdapterContext): Promise<{ total: number;
     const href = $(el).attr('href') || '';
     const title = $(el).text().trim();
     if (title && href) {
-      const fullUrl = href.startsWith('http') ? href : new URL(href, ctx.source.url).toString();
+      const fullUrl = href.startsWith('http') ? href : new URL(href, pageUrl).toString();
       items.push({ uid: fullUrl, name: title, url_comeet_hosted_page: fullUrl, location: 'Israel' });
     }
   });

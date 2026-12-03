@@ -83,8 +83,9 @@ async function probeSlug(slug: string): Promise<ResolvedAts[]> {
 }
 
 /**
- * Probes Greenhouse, Lever, Ashby, Workable and SmartRecruiters with slug variants of the company name.
- * Returns the board with the most open jobs, or null if the company has no public ATS board.
+ * Probes Greenhouse, Lever, Ashby, Workable and SmartRecruiters with slug variants of the company name,
+ * then falls back to reading the company's own careers page to detect embedded boards
+ * (Comeet — the most common ATS in Israel — Workday, Greenhouse/Lever/Ashby embeds, etc.).
  */
 export async function resolveAtsForCompany(name: string, identifier = ''): Promise<ResolvedAts | null> {
   const variants = generateSlugVariants(name, identifier);
@@ -98,5 +99,249 @@ export async function resolveAtsForCompany(name: string, identifier = ''): Promi
     }
     if (best && best.jobCount > 0) break;
   }
-  return best;
+  if (best && best.jobCount > 0) return best;
+
+  const fromSite = await discoverFromCareersSite(name, identifier);
+  return fromSite || best;
+}
+
+// ---------------------------------------------------------------------------
+// Careers-site sniffing
+// ---------------------------------------------------------------------------
+
+/** Known company domains where the name alone is ambiguous. */
+const DOMAIN_HINTS: Record<string, string[]> = {
+  checkpoint: ['checkpoint.com', 'careers.checkpoint.com'],
+  cyberark: ['cyberark.com', 'careers.cyberark.com'],
+  nice: ['nice.com'],
+  elbitsystems: ['elbitsystems.com'],
+  mobileye: ['mobileye.com', 'careers.mobileye.com'],
+  teva: ['tevapharm.com', 'careers.tevapharm.com'],
+  imperva: ['imperva.com'],
+  globale: ['global-e.com'],
+  hippo: ['hippo.com'],
+  kornit: ['kornit.com'],
+  hailo: ['hailo.ai'],
+  innoviz: ['innoviz.tech'],
+  hunters: ['hunters.security'],
+  firebolt: ['firebolt.io'],
+  coralogix: ['coralogix.com'],
+  claroty: ['claroty.com'],
+  granulate: ['granulate.io'],
+  lusha: ['lusha.com'],
+  papayaglobal: ['papayaglobal.com'],
+  starkware: ['starkware.co'],
+  verbit: ['verbit.ai'],
+  env0: ['env0.com'],
+  wix: ['careers.wix.com', 'wix.com'],
+  monday: ['monday.com'],
+  mondaydotcom: ['monday.com'],
+  mondaycom: ['monday.com'],
+  sentinelone: ['sentinelone.com'],
+  solaredge: ['solaredge.com'],
+  playtika: ['playtika.com'],
+  moonactive: ['moonactive.com'],
+  lightricks: ['lightricks.com'],
+  via: ['ridewithvia.com'],
+  nextinsurance: ['nextinsurance.com'],
+  sapiens: ['sapiens.com'],
+  kaltura: ['corp.kaltura.com', 'kaltura.com'],
+  cellebrite: ['cellebrite.com'],
+  nayax: ['nayax.com'],
+  tabnine: ['tabnine.com'],
+  ai21labs: ['ai21.com'],
+  arbe: ['arberobotics.com'],
+  etoro: ['etoro.com'],
+  plus500: ['plus500.com'],
+  towersemiconductor: ['towersemi.com'],
+  nova: ['novami.com'],
+  vizai: ['viz.ai'],
+  navan: ['navan.com'],
+  upwind: ['upwind.io'],
+  aquasecurity: ['aquasec.com'],
+  silverfort: ['silverfort.com'],
+  pentera: ['pentera.io'],
+  spotio: ['spot.io'],
+  zesty: ['zesty.co'],
+  unit: ['unit.co'],
+  obligo: ['myobligo.com'],
+  nuvei: ['nuvei.com'],
+  forter: ['forter.com'],
+  personetics: ['personetics.com'],
+  sygnia: ['sygnia.co'],
+  armis: ['armis.com'],
+  varonis: ['varonis.com'],
+  transmitsecurity: ['transmitsecurity.com'],
+  pecan: ['pecan.ai'],
+  yotpo: ['yotpo.com'],
+  bringg: ['bringg.com'],
+};
+
+function candidateDomains(name: string, identifier: string): string[] {
+  const keys = [identifier, name].map((s) => s.toLowerCase().replace(/[^a-z0-9]/g, '')).filter(Boolean);
+  const out: string[] = [];
+  for (const k of keys) {
+    for (const d of DOMAIN_HINTS[k] || []) if (!out.includes(d)) out.push(d);
+  }
+  const base = keys[keys.length - 1] || keys[0];
+  if (base) {
+    for (const tld of ['com', 'io', 'ai', 'co.il']) {
+      const d = `${base}.${tld}`;
+      if (!out.includes(d)) out.push(d);
+    }
+  }
+  return out.slice(0, 6);
+}
+
+export interface AtsHint {
+  atsType: AtsType;
+  identifier: string;
+  url: string;
+}
+
+/** Extracts ATS boards referenced from a careers page HTML (links, iframes, embed scripts). */
+export function extractAtsFromHtml(html: string): AtsHint[] {
+  const hints: AtsHint[] = [];
+  const push = (h: AtsHint) => {
+    if (!hints.some((x) => x.atsType === h.atsType && x.identifier === h.identifier)) hints.push(h);
+  };
+
+  // Comeet hosted page: comeet.com/jobs/{slug}/{UID}
+  for (const m of html.matchAll(/comeet\.com\/jobs\/([a-z0-9-]+)\/([0-9A-Z]{2}\.[0-9A-Z]{3})/gi)) {
+    const url = `https://www.comeet.com/jobs/${m[1]}/${m[2]}`;
+    push({ atsType: 'comeet', identifier: url, url });
+  }
+  // Comeet careers API with token
+  for (const m of html.matchAll(/careers-api\/2\.0\/company\/([0-9A-Z.]+)\/positions\?token=([0-9A-Z]+)/gi)) {
+    push({ atsType: 'comeet', identifier: `${m[1]}:${m[2]}`, url: 'https://www.comeet.com' });
+  }
+  // Comeet embed widget config
+  const uid = html.match(/["']?company[-_]uid["']?\s*[:=]\s*["']([0-9A-Z]{2}\.[0-9A-Z]{3})["']/i)?.[1];
+  const token = html.match(/["']?token["']?\s*[:=]\s*["']([0-9A-F]{16,})["']/i)?.[1];
+  if (uid && token) push({ atsType: 'comeet', identifier: `${uid}:${token}`, url: 'https://www.comeet.com' });
+
+  for (const m of html.matchAll(
+    /(?:boards|job-boards)\.greenhouse\.io\/(?:embed\/job_board(?:\/js)?\?for=)?([a-z0-9_-]+)/gi,
+  )) {
+    if (!['embed', 'v1'].includes(m[1].toLowerCase())) {
+      push({ atsType: 'greenhouse', identifier: m[1].toLowerCase(), url: `https://boards.greenhouse.io/${m[1].toLowerCase()}` });
+    }
+  }
+  for (const m of html.matchAll(/jobs\.lever\.co\/([a-z0-9_-]+)/gi)) {
+    push({ atsType: 'lever', identifier: m[1].toLowerCase(), url: `https://jobs.lever.co/${m[1].toLowerCase()}` });
+  }
+  for (const m of html.matchAll(/jobs\.ashbyhq\.com\/([A-Za-z0-9_.-]+)/g)) {
+    if (m[1] !== 'api') push({ atsType: 'ashby', identifier: m[1], url: `https://jobs.ashbyhq.com/${m[1]}` });
+  }
+  for (const m of html.matchAll(/apply\.workable\.com\/([a-z0-9_-]+)/gi)) {
+    if (m[1].toLowerCase() !== 'api') {
+      push({ atsType: 'workable', identifier: m[1].toLowerCase(), url: `https://apply.workable.com/${m[1].toLowerCase()}/` });
+    }
+  }
+  for (const m of html.matchAll(/(?:jobs|careers)\.smartrecruiters\.com\/([A-Za-z0-9_-]+)/g)) {
+    push({ atsType: 'smartrecruiters', identifier: m[1], url: `https://jobs.smartrecruiters.com/${m[1]}` });
+  }
+  for (const m of html.matchAll(
+    /https?:\/\/([a-z0-9-]+)\.(wd\d+)\.myworkdayjobs\.com\/(?:[a-z]{2}-[A-Z]{2}\/)?([A-Za-z0-9_-]+)/g,
+  )) {
+    const host = `${m[1]}.${m[2]}.myworkdayjobs.com`;
+    push({ atsType: 'workday', identifier: `${host}|${m[1]}|${m[3]}`, url: `https://${host}/${m[3]}` });
+  }
+  return hints;
+}
+
+async function fetchHtml(url: string): Promise<string | null> {
+  try {
+    const res = await fetchWithTimeout(url, { headers: { Accept: 'text/html,*/*' } }, 8000);
+    if (!res.ok) return null;
+    const ct = res.headers.get('content-type') || '';
+    if (!ct.includes('html')) return null;
+    return (await res.text()).slice(0, 600_000);
+  } catch {
+    return null;
+  }
+}
+
+async function validateHint(h: AtsHint): Promise<ResolvedAts | null> {
+  if (h.atsType === 'comeet') {
+    if (h.identifier.startsWith('http')) {
+      const html = await fetchHtml(h.identifier);
+      if (html && (html.includes('COMPANY_POSITIONS_DATA') || html.includes('/jobs/'))) {
+        return { ...h, jobCount: (html.match(/"uid"\s*:/g) || []).length };
+      }
+      return null;
+    }
+    const [uidPart, tokenPart] = h.identifier.split(':');
+    const data = await probeJson(
+      `https://www.comeet.co/careers-api/2.0/company/${encodeURIComponent(uidPart)}/positions?token=${encodeURIComponent(tokenPart)}`,
+    );
+    return Array.isArray(data) ? { ...h, jobCount: data.length } : null;
+  }
+  if (h.atsType === 'workday') {
+    const [host, tenant, site] = h.identifier.split('|');
+    try {
+      const res = await fetchWithTimeout(
+        `https://${host}/wday/cxs/${tenant}/${site}/jobs`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify({ appliedFacets: {}, limit: 1, offset: 0, searchText: '' }),
+        },
+        8000,
+      );
+      if (!res.ok) return null;
+      const json = (await res.json()) as { total?: number };
+      return { ...h, jobCount: json.total ?? 0 };
+    } catch {
+      return null;
+    }
+  }
+  const found = await probeSlug(h.identifier);
+  return found.find((f) => f.atsType === h.atsType) || null;
+}
+
+const CAREER_PATHS = ['/careers', '/careers/', '/company/careers', '/about/careers', '/jobs', '/join-us'];
+
+/** Reads the company's homepage / careers pages and detects which ATS powers them. */
+export async function discoverFromCareersSite(name: string, identifier = ''): Promise<ResolvedAts | null> {
+  for (const domain of candidateDomains(name, identifier)) {
+    const base = domain.startsWith('careers.') ? `https://${domain}` : `https://www.${domain}`;
+    const home = await fetchHtml(base);
+    if (!home && !domain.startsWith('careers.')) continue;
+
+    const pages: string[] = [];
+    if (home) {
+      pages.push(home);
+      // follow up to 2 careers/jobs links found on the homepage
+      const links = Array.from(home.matchAll(/href=["']([^"'#]*(?:career|jobs|join)[^"'#]*)["']/gi))
+        .map((m) => m[1])
+        .filter((l) => !l.startsWith('mailto:'))
+        .slice(0, 2);
+      for (const l of links) {
+        try {
+          const html = await fetchHtml(new URL(l, base).toString());
+          if (html) pages.push(html);
+        } catch {
+          // ignore bad urls
+        }
+      }
+    }
+
+    let hints = pages.flatMap((p) => extractAtsFromHtml(p));
+    if (hints.length === 0) {
+      for (const p of CAREER_PATHS) {
+        const html = await fetchHtml(`${base}${p}`);
+        if (html) {
+          hints = extractAtsFromHtml(html);
+          if (hints.length > 0) break;
+        }
+      }
+    }
+
+    for (const h of hints.slice(0, 4)) {
+      const v = await validateHint(h);
+      if (v) return v;
+    }
+  }
+  return null;
 }

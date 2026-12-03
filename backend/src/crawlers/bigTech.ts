@@ -54,11 +54,65 @@ export async function crawlAmazonJobs(ctx: AdapterContext): Promise<{ total: num
   return { total: json.hits ?? list.length, jobs };
 }
 
-/** Microsoft careers public search API, filtered to Israel. */
+/** Microsoft careers (Eightfold-based site since 2025, with legacy API fallback), filtered to Israel. */
 export async function crawlMicrosoftCareers(ctx: AdapterContext): Promise<{ total: number; jobs: RawJob[] }> {
+  try {
+    const res = await fetchWithTimeout(
+      'https://apply.careers.microsoft.com/api/pcsx/search?domain=microsoft.com&query=&location=Israel&start=0&sort_by=timestamp',
+    );
+    if (res.ok) {
+      const json = (await res.json()) as {
+        data?: {
+          count?: number;
+          positions?: Array<{
+            id?: number | string;
+            name?: string;
+            locations?: string[];
+            postedTs?: number;
+            positionUrl?: string;
+            workLocationOption?: string;
+          }>;
+        };
+      };
+      const list = json.data?.positions || [];
+      const jobs: RawJob[] = [];
+      for (const p of list) {
+        if (!p.id || !p.name || !p.postedTs) continue;
+        const publishedAt = new Date(p.postedTs * (p.postedTs < 1e12 ? 1000 : 1)).toISOString();
+        if (!isWithinFreshnessWindow(publishedAt, ctx.freshnessHours)) continue;
+        const loc = (p.locations || []).join(' / ') || 'Israel';
+        const link = p.positionUrl
+          ? new URL(p.positionUrl, 'https://apply.careers.microsoft.com').toString()
+          : `https://apply.careers.microsoft.com/careers/job/${p.id}`;
+        jobs.push({
+          externalId: String(p.id),
+          source: 'Microsoft Careers (Israel)',
+          atsType: 'microsoft_careers',
+          company: 'Microsoft',
+          title: p.name,
+          location: loc,
+          workModel: inferWorkModel(`${loc} ${p.workLocationOption || ''}`, ''),
+          publishedAt,
+          isExactTimestamp: true,
+          url: link,
+          applyUrl: link,
+          description: `${p.name} — Microsoft (${loc})`,
+        });
+      }
+      return { total: json.data?.count ?? list.length, jobs };
+    }
+  } catch {
+    // fall back to legacy API below
+  }
+  return crawlMicrosoftCareersLegacy(ctx);
+}
+
+async function crawlMicrosoftCareersLegacy(ctx: AdapterContext): Promise<{ total: number; jobs: RawJob[] }> {
   const url =
     'https://gcsservices.careers.microsoft.com/search/api/v1/search?lc=Israel&l=en_us&pg=1&pgSz=50&o=Recent&flt=true';
-  const res = await fetchWithTimeout(url);
+  const res = await fetchWithTimeout(url).catch(() => {
+    throw new Error('Microsoft Careers: שני ה-API הציבוריים לא זמינים (ייתכן שמיקרוסופט שינו את האתר)');
+  });
   if (!res.ok) throw new Error(`Microsoft Careers HTTP ${res.status}`);
   const json = (await res.json()) as {
     operationResult?: {

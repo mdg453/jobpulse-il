@@ -6,6 +6,7 @@ import {
   getProfile,
   getSettings,
   listSources,
+  toggleSource,
   updateSourceCrawlStatus,
   upsertJob,
   upsertSource,
@@ -71,6 +72,19 @@ function preFilterByProfile(raw: RawJob, profile: CandidateProfile | null): bool
   return roleKeywords.some((kw) => hay.includes(kw));
 }
 
+/** After a repair, disable this source if another enabled source already points to the same board. */
+function disableIfDuplicate(id: string, atsType: string, identifier: string): boolean {
+  const dup = listSources().find(
+    (s) => s.id !== id && s.enabled && s.atsType === atsType && s.identifier.toLowerCase() === identifier.toLowerCase(),
+  );
+  if (dup) {
+    toggleSource(id, false);
+    updateSourceCrawlStatus(id, 'ok', 0, `כפילות של "${dup.name}" — הושבת אוטומטית`);
+    return true;
+  }
+  return false;
+}
+
 async function crawlSingleSource(source: CompanySource, ctx: AdapterContext): Promise<{
   stat: CrawlSourceStat;
   jobs: RawJob[];
@@ -91,6 +105,20 @@ async function crawlSingleSource(source: CompanySource, ctx: AdapterContext): Pr
       console.log(
         `[Crawler] Auto-repaired ${source.name}: ${source.atsType}/${source.identifier} -> ${outcome.repaired.atsType}/${outcome.repaired.identifier}`,
       );
+      if (disableIfDuplicate(source.id, outcome.repaired.atsType, outcome.repaired.identifier)) {
+        return {
+          stat: {
+            sourceId: source.id,
+            name: source.name,
+            atsType: outcome.repaired.atsType,
+            fetched: 0,
+            within24h: 0,
+            matched: 0,
+            status: 'ok',
+          },
+          jobs: [],
+        };
+      }
     }
 
     updateSourceCrawlStatus(
@@ -140,6 +168,15 @@ export async function resolveBrokenSources(): Promise<
   );
   const results: Array<{ id: string; name: string; status: 'repaired' | 'not_found'; detail: string }> = [];
 
+  // Disable existing duplicates (two seeds that were repaired to the same board)
+  const seenBoards = new Set<string>();
+  for (const s of listSources()) {
+    if (!s.enabled || s.atsType === 'auto') continue;
+    const key = `${s.atsType}|${s.identifier.toLowerCase()}`;
+    if (seenBoards.has(key)) disableIfDuplicate(s.id, s.atsType, s.identifier);
+    else seenBoards.add(key);
+  }
+
   await runWithConcurrency(
     broken.map((s) => async () => {
       const resolved = await resolveAtsForCompany(s.name, s.identifier);
@@ -153,13 +190,14 @@ export async function resolveBrokenSources(): Promise<
           enabled: s.enabled,
         });
         updateSourceCrawlStatus(s.id, 'ok', 0, `זוהה ותוקן אוטומטית: ${resolved.atsType}/${resolved.identifier}`);
+        disableIfDuplicate(s.id, resolved.atsType, resolved.identifier);
         results.push({ id: s.id, name: s.name, status: 'repaired', detail: `${resolved.atsType}/${resolved.identifier}` });
       } else {
         updateSourceCrawlStatus(
           s.id,
           'warning',
           0,
-          'לא נמצא לוח משרות ציבורי ב-Greenhouse/Lever/Ashby/Workable/SmartRecruiters — אפשר להוסיף עמוד קריירה ידנית.',
+          'לא נמצא לוח משרות ציבורי (נבדקו Greenhouse/Lever/Ashby/Workable/SmartRecruiters/Comeet/Workday ועמוד הקריירה באתר החברה) — כנראה מערכת גיוס פנימית. אפשר להוסיף ידנית.',
         );
         results.push({ id: s.id, name: s.name, status: 'not_found', detail: 'no public ATS board' });
       }

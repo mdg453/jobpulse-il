@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { generateSlugVariants } from '../crawlers/atsResolver.js';
+import { extractAtsFromHtml, generateSlugVariants } from '../crawlers/atsResolver.js';
 import { DEFAULT_ISRAELI_SOURCES } from '../crawlers/israeliCompanies.js';
 import { parseSmartRecruitersPostings } from '../crawlers/smartrecruiters.js';
 import { isWithinFreshnessWindow } from '../crawlers/types.js';
@@ -64,6 +64,23 @@ describe('ATS auto-discovery & new adapters', () => {
     );
     assert.equal(jobs.length, 1);
     assert.equal(jobs[0].url, 'https://jobs.smartrecruiters.com/acme/1');
+  });
+
+  it('detects Comeet, Workday and embedded boards from careers page HTML', () => {
+    const html = `
+      <a href="https://www.comeet.com/jobs/claroty/A1.B2C">Open positions</a>
+      <iframe src="https://boards.greenhouse.io/embed/job_board?for=acmeil"></iframe>
+      <a href="https://cyberark.wd1.myworkdayjobs.com/en-US/CyberArkCareers">Jobs</a>
+      <script>COMEET.init({"token":"0123456789ABCDEF0123","company-uid":"C3.D4E"})</script>`;
+    const hints = extractAtsFromHtml(html);
+    assert.ok(hints.some((h) => h.atsType === 'comeet' && h.identifier === 'https://www.comeet.com/jobs/claroty/A1.B2C'));
+    assert.ok(hints.some((h) => h.atsType === 'comeet' && h.identifier === 'C3.D4E:0123456789ABCDEF0123'));
+    assert.ok(hints.some((h) => h.atsType === 'greenhouse' && h.identifier === 'acmeil'));
+    assert.ok(
+      hints.some(
+        (h) => h.atsType === 'workday' && h.identifier === 'cyberark.wd1.myworkdayjobs.com|cyberark|CyberArkCareers',
+      ),
+    );
   });
 
   it('has unique source ids and covers major Israeli employers', () => {

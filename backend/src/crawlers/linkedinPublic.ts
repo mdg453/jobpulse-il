@@ -79,7 +79,9 @@ export async function crawlLinkedInPublic(ctx: AdapterContext): Promise<{ total:
     });
 
     if (res.status === 429 || res.status === 999 || res.status === 403) {
-      throw new Error(`LinkedIn הגביל זמנית סריקה ציבורית (HTTP ${res.status})`);
+      // Keep whatever we already collected from earlier queries instead of failing the whole source
+      if (allJobs.length > 0) break;
+      throw new Error(`LinkedIn הגביל זמנית סריקה ציבורית (HTTP ${res.status}) — ינסה שוב בסריקה הבאה`);
     }
     if (!res.ok) {
       throw new Error(`LinkedIn HTTP ${res.status}`);
@@ -93,13 +95,16 @@ export async function crawlLinkedInPublic(ctx: AdapterContext): Promise<{ total:
     const parsed = parseLinkedInPublicCards(html, ctx.freshnessHours);
     total += parsed.total;
     allJobs.push(...parsed.jobs);
+    await new Promise((r) => setTimeout(r, 1500));
   }
 
-  // Enrich top 6 LinkedIn jobs with public description snippet when publicly accessible
-  for (const job of allJobs.slice(0, 6)) {
+  // Enrich a few LinkedIn jobs with public description (slowly, to avoid HTTP 429 rate limiting)
+  for (const job of allJobs.slice(0, 3)) {
     try {
+      await new Promise((r) => setTimeout(r, 1200));
       const detailUrl = `https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/${encodeURIComponent(job.externalId)}`;
       const res = await fetchWithTimeout(detailUrl, {}, 8000);
+      if (res.status === 429) break;
       if (res.ok) {
         const html = await res.text();
         const $ = cheerio.load(html);
