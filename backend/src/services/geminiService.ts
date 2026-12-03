@@ -49,32 +49,41 @@ function extractJsonString(raw: string): string {
   return trimmed;
 }
 
+const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+
+function getModelCandidates(preferred?: string): string[] {
+  const p = (preferred || DEFAULT_GEMINI_MODEL).trim();
+  return Array.from(new Set([p, DEFAULT_GEMINI_MODEL]));
+}
+
 async function callGeminiJson<T>(prompt: string): Promise<T> {
   const apiKey = getEffectiveGeminiApiKey();
   if (!apiKey) {
     throw new Error('MISSING_GEMINI_KEY');
   }
   const settings = getSettings();
-  const model = settings.geminiModel || 'gemini-2.5-flash';
+  const models = getModelCandidates(settings.geminiModel);
   const attempts = getClientModes(apiKey);
   let lastErr: unknown;
 
-  for (const attempt of attempts) {
-    try {
-      const response = await attempt.ai.models.generateContent({
-        model,
-        contents: prompt,
-        config: {
-          responseMimeType: 'application/json',
-          temperature: 0.25,
-        },
-      });
-      const text = response.text || '';
-      const cleaned = extractJsonString(text);
-      lastGeminiError = null;
-      return JSON.parse(cleaned) as T;
-    } catch (err) {
-      lastErr = err;
+  for (const model of models) {
+    for (const attempt of attempts) {
+      try {
+        const response = await attempt.ai.models.generateContent({
+          model,
+          contents: prompt,
+          config: {
+            responseMimeType: 'application/json',
+            temperature: 0.25,
+          },
+        });
+        const text = response.text || '';
+        const cleaned = extractJsonString(text);
+        lastGeminiError = null;
+        return JSON.parse(cleaned) as T;
+      } catch (err) {
+        lastErr = err;
+      }
     }
   }
 
@@ -87,30 +96,32 @@ export async function testGeminiConnection(
   overrideModel?: string,
 ): Promise<{ ok: boolean; mode?: 'vertex_express' | 'ai_studio'; model: string; error?: string }> {
   const apiKey = (overrideKey ?? getEffectiveGeminiApiKey()).trim();
-  const model = (overrideModel ?? getSettings().geminiModel) || 'gemini-2.5-flash';
+  const models = getModelCandidates(overrideModel ?? getSettings().geminiModel);
   if (!apiKey) {
-    return { ok: false, model, error: 'לא הוזן מפתח Gemini API.' };
+    return { ok: false, model: models[0], error: 'לא הוזן מפתח Gemini API.' };
   }
 
   const attempts = getClientModes(apiKey);
   let lastErr = '';
-  for (const attempt of attempts) {
-    try {
-      const res = await attempt.ai.models.generateContent({
-        model,
-        contents: 'Reply with JSON: {"ok": true}',
-        config: { responseMimeType: 'application/json', temperature: 0 },
-      });
-      if (res.text) {
-        lastGeminiError = null;
-        return { ok: true, mode: attempt.mode, model };
+  for (const model of models) {
+    for (const attempt of attempts) {
+      try {
+        const res = await attempt.ai.models.generateContent({
+          model,
+          contents: 'Reply with JSON: {"ok": true}',
+          config: { responseMimeType: 'application/json', temperature: 0 },
+        });
+        if (res.text) {
+          lastGeminiError = null;
+          return { ok: true, mode: attempt.mode, model };
+        }
+      } catch (err) {
+        lastErr = err instanceof Error ? err.message : String(err);
       }
-    } catch (err) {
-      lastErr = err instanceof Error ? err.message : String(err);
     }
   }
   lastGeminiError = lastErr;
-  return { ok: false, model, error: lastErr || 'חיבור ל-Gemini נכשל.' };
+  return { ok: false, model: models[0], error: lastErr || 'חיבור ל-Gemini נכשל.' };
 }
 
 function buildFallbackQuestions(profile: CandidateProfile): ClarifyingQuestion[] {

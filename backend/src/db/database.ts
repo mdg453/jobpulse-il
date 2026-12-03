@@ -162,7 +162,7 @@ function seedDefaultSources(db: DatabaseSync): void {
 
 function seedDefaultSettings(db: DatabaseSync): void {
   const defaults: Record<string, string> = {
-    geminiModel: 'gemini-2.5-flash',
+    geminiModel: 'gemini-3.5-flash-lite',
     crawlIntervalMinutes: String(config.defaultCrawlIntervalMinutes),
     crawlerEnabled: 'true',
     minMatchScore: '55',
@@ -179,6 +179,10 @@ function seedDefaultSettings(db: DatabaseSync): void {
   for (const [k, v] of Object.entries(defaults)) {
     stmt.run(k, v);
   }
+  db.prepare(
+    `UPDATE settings SET value = 'gemini-3.5-flash-lite'
+     WHERE key = 'geminiModel' AND value IN ('gemini-2.5-flash', 'gemini-2.0-flash')`,
+  ).run();
 }
 
 function getSettingRaw(db: DatabaseSync, key: string): string {
@@ -229,7 +233,7 @@ export function getSettings(): AppSettings {
   return {
     geminiApiKeyMasked: maskSecret(key),
     hasGeminiKey: Boolean(key),
-    geminiModel: getSettingRaw(db, 'geminiModel') || 'gemini-2.5-flash',
+    geminiModel: getSettingRaw(db, 'geminiModel') || 'gemini-3.5-flash-lite',
     crawlIntervalMinutes: Number(getSettingRaw(db, 'crawlIntervalMinutes') || 30),
     crawlerEnabled: getSettingRaw(db, 'crawlerEnabled') !== 'false',
     minMatchScore: Number(getSettingRaw(db, 'minMatchScore') || 55),

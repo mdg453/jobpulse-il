@@ -28,7 +28,7 @@ export function SettingsPage({ settings, onUpdated, onReconnectBackend }: Settin
   const [ghSaved, setGhSaved] = useState(false);
 
   const [geminiApiKey, setGeminiApiKey] = useState('');
-  const [geminiModel, setGeminiModel] = useState(settings?.geminiModel || 'gemini-2.5-flash');
+  const [geminiModel, setGeminiModel] = useState(settings?.geminiModel || 'gemini-3.5-flash-lite');
   const [crawlIntervalMinutes, setCrawlIntervalMinutes] = useState(settings?.crawlIntervalMinutes || 30);
   const [crawlerEnabled, setCrawlerEnabled] = useState(settings?.crawlerEnabled ?? true);
   const [minMatchScore, setMinMatchScore] = useState(settings?.minMatchScore ?? 55);
@@ -192,9 +192,10 @@ export function SettingsPage({ settings, onUpdated, onReconnectBackend }: Settin
             <div className="field">
               <label htmlFor="gemini-model">מודל Gemini</label>
               <select id="gemini-model" className="select" value={geminiModel} onChange={(e) => setGeminiModel(e.target.value)}>
-                <option value="gemini-2.5-flash">gemini-2.5-flash (מומלץ ומהיר)</option>
-                <option value="gemini-2.5-pro">gemini-2.5-pro (עמוק)</option>
-                <option value="gemini-2.0-flash">gemini-2.0-flash</option>
+                <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (מומלץ ומהיר)</option>
+                <option value="gemini-3.5-flash">gemini-3.5-flash</option>
+                <option value="gemini-3.5-pro">gemini-3.5-pro (עמוק)</option>
+                <option value="gemini-3-flash">gemini-3-flash</option>
               </select>
             </div>
 

@@ -29,11 +29,18 @@ function extractJsonString(raw: string): string {
   return trimmed;
 }
 
+const DEFAULT_BROWSER_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+
+function getModelCandidates(preferred?: string): string[] {
+  const p = (preferred || DEFAULT_BROWSER_GEMINI_MODEL).trim();
+  return Array.from(new Set([p, DEFAULT_BROWSER_GEMINI_MODEL]));
+}
+
 function getEndpointCandidates(
   apiKey: string,
   model: string,
 ): Array<{ url: string; mode: 'vertex_express' | 'ai_studio' }> {
-  const m = encodeURIComponent(model || 'gemini-2.5-flash');
+  const m = encodeURIComponent(model || DEFAULT_BROWSER_GEMINI_MODEL);
   const k = encodeURIComponent(apiKey.trim());
   const vertexExpress = {
     url: `https://aiplatform.googleapis.com/v1/publishers/google/models/${m}:generateContent?key=${k}`,
@@ -47,34 +54,37 @@ function getEndpointCandidates(
 }
 
 async function callGeminiRestJson<T>(apiKey: string, model: string, prompt: string): Promise<T> {
-  const candidates = getEndpointCandidates(apiKey, model);
+  const models = getModelCandidates(model);
   let lastErrorText = '';
 
-  for (const candidate of candidates) {
-    const res = await fetch(candidate.url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [{ role: 'user', parts: [{ text: prompt }] }],
-        generationConfig: {
-          responseMimeType: 'application/json',
-          temperature: 0.25,
-        },
-      }),
-    });
+  for (const m of models) {
+    const candidates = getEndpointCandidates(apiKey, m);
+    for (const candidate of candidates) {
+      const res = await fetch(candidate.url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          generationConfig: {
+            responseMimeType: 'application/json',
+            temperature: 0.25,
+          },
+        }),
+      });
 
-    if (res.ok) {
-      const json = (await res.json()) as {
-        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-      };
-      const text = json.candidates?.[0]?.content?.parts?.[0]?.text || '';
-      return JSON.parse(extractJsonString(text)) as T;
-    }
+      if (res.ok) {
+        const json = (await res.json()) as {
+          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+        };
+        const text = json.candidates?.[0]?.content?.parts?.[0]?.text || '';
+        return JSON.parse(extractJsonString(text)) as T;
+      }
 
-    const errText = await res.text().catch(() => '');
-    lastErrorText = `Gemini HTTP ${res.status}: ${errText.slice(0, 200)}`;
-    if (![400, 401, 403, 404].includes(res.status)) {
-      throw new Error(lastErrorText);
+      const errText = await res.text().catch(() => '');
+      lastErrorText = `Gemini HTTP ${res.status}: ${errText.slice(0, 200)}`;
+      if (![400, 401, 403, 404].includes(res.status)) {
+        throw new Error(lastErrorText);
+      }
     }
   }
 
@@ -86,33 +96,35 @@ export async function testGeminiConnectionBrowser(
   model: string,
 ): Promise<{ ok: boolean; mode?: 'vertex_express' | 'ai_studio'; model: string; error?: string }> {
   const trimmed = apiKey.trim();
-  const resolvedModel = model || 'gemini-2.5-flash';
+  const models = getModelCandidates(model);
   if (!trimmed) {
-    return { ok: false, model: resolvedModel, error: 'לא הוזן מפתח Gemini API.' };
+    return { ok: false, model: models[0], error: 'לא הוזן מפתח Gemini API.' };
   }
 
-  const candidates = getEndpointCandidates(trimmed, resolvedModel);
   let lastErr = '';
-  for (const candidate of candidates) {
-    try {
-      const res = await fetch(candidate.url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ role: 'user', parts: [{ text: 'Reply with JSON: {"ok": true}' }] }],
-          generationConfig: { responseMimeType: 'application/json', temperature: 0 },
-        }),
-      });
-      if (res.ok) {
-        return { ok: true, mode: candidate.mode, model: resolvedModel };
+  for (const m of models) {
+    const candidates = getEndpointCandidates(trimmed, m);
+    for (const candidate of candidates) {
+      try {
+        const res = await fetch(candidate.url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ role: 'user', parts: [{ text: 'Reply with JSON: {"ok": true}' }] }],
+            generationConfig: { responseMimeType: 'application/json', temperature: 0 },
+          }),
+        });
+        if (res.ok) {
+          return { ok: true, mode: candidate.mode, model: m };
+        }
+        const errText = await res.text().catch(() => '');
+        lastErr = `HTTP ${res.status}: ${errText.slice(0, 220)}`;
+      } catch (err) {
+        lastErr = err instanceof Error ? err.message : String(err);
       }
-      const errText = await res.text().catch(() => '');
-      lastErr = `HTTP ${res.status}: ${errText.slice(0, 220)}`;
-    } catch (err) {
-      lastErr = err instanceof Error ? err.message : String(err);
     }
   }
-  return { ok: false, model: resolvedModel, error: lastErr || 'חיבור ל-Gemini נכשל.' };
+  return { ok: false, model: models[0], error: lastErr || 'חיבור ל-Gemini נכשל.' };
 }
 
 function buildFallbackQuestions(profile: CandidateProfile): ClarifyingQuestion[] {

@@ -83,10 +83,13 @@ export function getServerlessGeminiKey(): string {
 export function getServerlessSettings(): AppSettings {
   const stored = readJson<Partial<AppSettings>>(KEYS.settings, {});
   const key = getServerlessGeminiKey();
+  const rawModel = stored.geminiModel || 'gemini-3.5-flash-lite';
+  const normalizedModel =
+    rawModel === 'gemini-2.5-flash' || rawModel === 'gemini-2.0-flash' ? 'gemini-3.5-flash-lite' : rawModel;
   return {
     geminiApiKeyMasked: key ? (key.length > 8 ? `${key.slice(0, 4)}••••${key.slice(-4)}` : '••••') : '',
     hasGeminiKey: Boolean(key),
-    geminiModel: stored.geminiModel || 'gemini-2.5-flash',
+    geminiModel: normalizedModel,
     crawlIntervalMinutes: stored.crawlIntervalMinutes || 60,
     crawlerEnabled: stored.crawlerEnabled ?? true,
     minMatchScore: stored.minMatchScore ?? 55,
