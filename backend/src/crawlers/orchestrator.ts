@@ -217,12 +217,12 @@ export async function runLiveCrawl(): Promise<CrawlRun> {
       dedupedNew.push({ raw, dedupKey: key });
     }
 
-    // Score & summarize in batches of 8 via Gemini (or deterministic fallback)
+    // Score & summarize in batches of 5 via Gemini (or deterministic fallback)
     const nowIso = new Date().toISOString();
     const candidatesToScore = dedupedNew.slice(0, 64);
 
-    for (let i = 0; i < candidatesToScore.length; i += 8) {
-      const slice = candidatesToScore.slice(i, i + 8);
+    for (let i = 0; i < candidatesToScore.length; i += 5) {
+      const slice = candidatesToScore.slice(i, i + 5);
       const scored = profile
         ? await scoreAndSummarizeJobsBatch(
             profile,

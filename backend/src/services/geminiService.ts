@@ -55,7 +55,21 @@ const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
 
 function getModelCandidates(preferred?: string): string[] {
   const p = (preferred || DEFAULT_GEMINI_MODEL).trim();
-  return Array.from(new Set([p, 'gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.5-flash-lite']));
+  return Array.from(new Set([p, 'gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.5-flash-lite']));
+}
+
+function isTransientError(err: unknown): boolean {
+  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+  return msg.includes('503') || msg.includes('429') || msg.includes('high demand') || msg.includes('unavailable');
+}
+
+function isEndpointOrAuthError(err: unknown): boolean {
+  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+  return msg.includes('400') || msg.includes('401') || msg.includes('403') || msg.includes('404') || msg.includes('not_found');
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 export async function listAvailableGeminiModels(overrideKey?: string): Promise<GeminiModelOption[]> {
@@ -99,21 +113,31 @@ async function callGeminiJson<T>(prompt: string): Promise<T> {
 
   for (const model of models) {
     for (const attempt of attempts) {
-      try {
-        const response = await attempt.ai.models.generateContent({
-          model,
-          contents: prompt,
-          config: {
-            responseMimeType: 'application/json',
-            temperature: 0.25,
-          },
-        });
-        const text = response.text || '';
-        const cleaned = extractJsonString(text);
-        lastGeminiError = null;
-        return JSON.parse(cleaned) as T;
-      } catch (err) {
-        lastErr = err;
+      for (let retry = 0; retry < 2; retry++) {
+        try {
+          const response = await attempt.ai.models.generateContent({
+            model,
+            contents: prompt,
+            config: {
+              responseMimeType: 'application/json',
+              temperature: 0.25,
+            },
+          });
+          const text = response.text || '';
+          const cleaned = extractJsonString(text);
+          lastGeminiError = null;
+          return JSON.parse(cleaned) as T;
+        } catch (err) {
+          lastErr = err;
+          if (isTransientError(err) && retry === 0) {
+            await sleep(1200);
+            continue;
+          }
+          break;
+        }
+      }
+      if (!isEndpointOrAuthError(lastErr)) {
+        break;
       }
     }
   }
@@ -781,8 +805,8 @@ export async function rescoreExistingJobs(
   let rescored = 0;
   let lastError: string | undefined;
 
-  for (let i = 0; i < jobs.length; i += 8) {
-    const slice = jobs.slice(i, i + 8);
+  for (let i = 0; i < jobs.length; i += 5) {
+    const slice = jobs.slice(i, i + 5);
     const results = await scoreAndSummarizeJobsBatch(
       profile,
       slice.map((j, idx) => ({

@@ -35,7 +35,11 @@ const DEFAULT_BROWSER_GEMINI_MODEL = 'gemini-4-hydrogen';
 
 function getModelCandidates(preferred?: string): string[] {
   const p = (preferred || DEFAULT_BROWSER_GEMINI_MODEL).trim();
-  return Array.from(new Set([p, 'gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.5-flash-lite']));
+  return Array.from(new Set([p, 'gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.5-flash-lite']));
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 export async function listAvailableGeminiModelsBrowser(apiKey: string): Promise<GeminiModelOption[]> {
@@ -89,30 +93,41 @@ async function callGeminiRestJson<T>(apiKey: string, model: string, prompt: stri
   for (const m of models) {
     const candidates = getEndpointCandidates(apiKey, m);
     for (const candidate of candidates) {
-      const res = await fetch(candidate.url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ role: 'user', parts: [{ text: prompt }] }],
-          generationConfig: {
-            responseMimeType: 'application/json',
-            temperature: 0.25,
-          },
-        }),
-      });
+      let lastStatus = 0;
+      for (let retry = 0; retry < 2; retry++) {
+        const res = await fetch(candidate.url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ role: 'user', parts: [{ text: prompt }] }],
+            generationConfig: {
+              responseMimeType: 'application/json',
+              temperature: 0.25,
+            },
+          }),
+        });
 
-      if (res.ok) {
-        const json = (await res.json()) as {
-          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-        };
-        const text = json.candidates?.[0]?.content?.parts?.[0]?.text || '';
-        return JSON.parse(extractJsonString(text)) as T;
+        if (res.ok) {
+          const json = (await res.json()) as {
+            candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+          };
+          const text = json.candidates?.[0]?.content?.parts?.[0]?.text || '';
+          return JSON.parse(extractJsonString(text)) as T;
+        }
+
+        lastStatus = res.status;
+        const errText = await res.text().catch(() => '');
+        lastErrorText = `Gemini HTTP ${res.status}: ${errText.slice(0, 200)}`;
+        if ([429, 500, 502, 503, 504].includes(res.status) && retry === 0) {
+          await sleep(1200);
+          continue;
+        }
+        break;
       }
 
-      const errText = await res.text().catch(() => '');
-      lastErrorText = `Gemini HTTP ${res.status}: ${errText.slice(0, 200)}`;
-      if (![400, 401, 403, 404].includes(res.status)) {
-        throw new Error(lastErrorText);
+      if (![400, 401, 403, 404].includes(lastStatus)) {
+        // Transient error on this model (e.g. 503 high demand) -> try next model in fallback chain
+        break;
       }
     }
   }
