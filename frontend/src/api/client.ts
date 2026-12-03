@@ -351,6 +351,17 @@ export const api = {
     return apiFetch<{ ok: boolean }>(`/api/sources/${encodeURIComponent(id)}`, { method: 'DELETE' });
   },
 
+  resolveBrokenSources: async () => {
+    if ((await detectAppMode()) === 'serverless') {
+      throw new Error('במצב GitHub Pages התיקון האוטומטי רץ בכל סריקה שעתית של GitHub Actions.');
+    }
+    return apiFetch<{
+      repaired: number;
+      notFound: number;
+      results: Array<{ id: string; name: string; status: 'repaired' | 'not_found'; detail: string }>;
+    }>('/api/sources/resolve-all', { method: 'POST' });
+  },
+
   getSettings: async () => {
     const mode = await detectAppMode();
     if (mode === 'backend') {

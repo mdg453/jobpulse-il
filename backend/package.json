@@ -7,7 +7,7 @@
     "dev": "tsx watch src/index.ts",
     "build": "tsc",
     "start": "node dist/backend/src/index.js",
-    "test": "tsx --test src/__tests__/core.test.ts",
+    "test": "tsx --test src/__tests__/core.test.ts src/__tests__/sources.test.ts",
     "crawl:snapshot": "tsx src/cli/githubCrawl.ts",
     "apply:cli": "tsx src/cli/githubApply.ts"
   },

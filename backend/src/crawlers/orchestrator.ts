@@ -8,18 +8,14 @@ import {
   listSources,
   updateSourceCrawlStatus,
   upsertJob,
+  upsertSource,
 } from '../db/database.js';
 import { scoreAndSummarizeJobsBatch } from '../services/geminiService.js';
 import { sseBus } from '../services/sseBus.js';
 import type { CandidateProfile, CompanySource, CrawlRun, CrawlSourceStat, JobPosting } from '../../../shared/types.js';
-import { crawlAshby } from './ashby.js';
-import { crawlComeet } from './comeet.js';
-import { crawlGreenhouse } from './greenhouse.js';
-import { crawlCustomCareerUrl, crawlDrushim, crawlRemotive, crawlSecretTelAviv } from './israeliBoards.js';
-import { crawlLever } from './lever.js';
-import { crawlLinkedInPublic } from './linkedinPublic.js';
+import { crawlWithAutoRepair, RESOLVABLE_ATS } from './adapters.js';
+import { resolveAtsForCompany } from './atsResolver.js';
 import { normalizeDedupKey, type AdapterContext, type RawJob } from './types.js';
-import { crawlWorkable } from './workable.js';
 
 let activeCrawl = false;
 
@@ -80,48 +76,34 @@ async function crawlSingleSource(source: CompanySource, ctx: AdapterContext): Pr
   jobs: RawJob[];
 }> {
   try {
-    let res: { total: number; jobs: RawJob[] };
-    switch (source.atsType) {
-      case 'greenhouse':
-        res = await crawlGreenhouse(ctx);
-        break;
-      case 'lever':
-        res = await crawlLever(ctx);
-        break;
-      case 'ashby':
-        res = await crawlAshby(ctx);
-        break;
-      case 'workable':
-        res = await crawlWorkable(ctx);
-        break;
-      case 'comeet':
-        res = await crawlComeet(ctx);
-        break;
-      case 'linkedin':
-        res = await crawlLinkedInPublic(ctx);
-        break;
-      case 'drushim':
-        res = await crawlDrushim(ctx);
-        break;
-      case 'secret_tel_aviv':
-        res = await crawlSecretTelAviv(ctx);
-        break;
-      case 'remotive':
-        res = await crawlRemotive(ctx);
-        break;
-      case 'custom_url':
-        res = await crawlCustomCareerUrl(ctx);
-        break;
-      default:
-        res = { total: 0, jobs: [] };
+    const outcome = await crawlWithAutoRepair(ctx);
+    const res = outcome.result;
+
+    if (outcome.repaired) {
+      upsertSource({
+        id: source.id,
+        name: source.name,
+        atsType: outcome.repaired.atsType,
+        identifier: outcome.repaired.identifier,
+        url: outcome.repaired.url,
+        enabled: source.enabled,
+      });
+      console.log(
+        `[Crawler] Auto-repaired ${source.name}: ${source.atsType}/${source.identifier} -> ${outcome.repaired.atsType}/${outcome.repaired.identifier}`,
+      );
     }
 
-    updateSourceCrawlStatus(source.id, 'ok', res.jobs.length);
+    updateSourceCrawlStatus(
+      source.id,
+      'ok',
+      res.jobs.length,
+      outcome.repaired ? `זוהה ותוקן אוטומטית: ${outcome.repaired.atsType}/${outcome.repaired.identifier}` : undefined,
+    );
     return {
       stat: {
         sourceId: source.id,
         name: source.name,
-        atsType: source.atsType,
+        atsType: outcome.source.atsType,
         fetched: res.total,
         within24h: res.jobs.length,
         matched: 0,
@@ -131,7 +113,8 @@ async function crawlSingleSource(source: CompanySource, ctx: AdapterContext): Pr
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    const isSoftLimit = msg.includes('הגביל') || msg.includes('התחברות') || msg.includes('429');
+    const isSoftLimit =
+      msg.includes('הגביל') || msg.includes('התחברות') || msg.includes('429') || msg.includes('לא נמצא לוח');
     updateSourceCrawlStatus(source.id, isSoftLimit ? 'warning' : 'error', 0, msg);
     return {
       stat: {
@@ -147,6 +130,43 @@ async function crawlSingleSource(source: CompanySource, ctx: AdapterContext): Pr
       jobs: [],
     };
   }
+}
+
+export async function resolveBrokenSources(): Promise<
+  Array<{ id: string; name: string; status: 'repaired' | 'not_found'; detail: string }>
+> {
+  const broken = listSources().filter(
+    (s) => RESOLVABLE_ATS.has(s.atsType) && (s.lastStatus === 'error' || s.lastStatus === 'warning' || s.atsType === 'auto'),
+  );
+  const results: Array<{ id: string; name: string; status: 'repaired' | 'not_found'; detail: string }> = [];
+
+  await runWithConcurrency(
+    broken.map((s) => async () => {
+      const resolved = await resolveAtsForCompany(s.name, s.identifier);
+      if (resolved) {
+        upsertSource({
+          id: s.id,
+          name: s.name,
+          atsType: resolved.atsType,
+          identifier: resolved.identifier,
+          url: resolved.url,
+          enabled: s.enabled,
+        });
+        updateSourceCrawlStatus(s.id, 'ok', 0, `זוהה ותוקן אוטומטית: ${resolved.atsType}/${resolved.identifier}`);
+        results.push({ id: s.id, name: s.name, status: 'repaired', detail: `${resolved.atsType}/${resolved.identifier}` });
+      } else {
+        updateSourceCrawlStatus(
+          s.id,
+          'warning',
+          0,
+          'לא נמצא לוח משרות ציבורי ב-Greenhouse/Lever/Ashby/Workable/SmartRecruiters — אפשר להוסיף עמוד קריירה ידנית.',
+        );
+        results.push({ id: s.id, name: s.name, status: 'not_found', detail: 'no public ATS board' });
+      }
+    }),
+    4,
+  );
+  return results;
 }
 
 export async function runLiveCrawl(): Promise<CrawlRun> {

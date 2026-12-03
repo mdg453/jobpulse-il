@@ -1,0 +1,75 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { generateSlugVariants } from '../crawlers/atsResolver.js';
+import { DEFAULT_ISRAELI_SOURCES } from '../crawlers/israeliCompanies.js';
+import { parseSmartRecruitersPostings } from '../crawlers/smartrecruiters.js';
+import { isWithinFreshnessWindow } from '../crawlers/types.js';
+import { parseWorkdayIdentifier, parseWorkdayPostedOn, parseWorkdayPostings } from '../crawlers/workday.js';
+
+describe('ATS auto-discovery & new adapters', () => {
+  it('generates sensible slug variants for company names', () => {
+    const v = generateSlugVariants('monday.com', 'mondaydotcom');
+    assert.ok(v.includes('mondaydotcom'));
+    assert.ok(v.includes('monday'));
+    assert.ok(v.includes('mondayhq'));
+    const cp = generateSlugVariants('Check Point');
+    assert.ok(cp.includes('checkpoint'));
+    assert.ok(cp.includes('check-point'));
+    assert.ok(v.length <= 12);
+  });
+
+  it('parses Workday postedOn strings', () => {
+    const now = Date.now();
+    assert.equal(isWithinFreshnessWindow(parseWorkdayPostedOn('Posted Today', now)!, 24, now), true);
+    assert.equal(isWithinFreshnessWindow(parseWorkdayPostedOn('Posted Yesterday', now)!, 25, now), true);
+    assert.equal(isWithinFreshnessWindow(parseWorkdayPostedOn('Posted 3 Days Ago', now)!, 48, now), false);
+    assert.equal(isWithinFreshnessWindow(parseWorkdayPostedOn('Posted 30+ Days Ago', now)!, 48, now), false);
+    assert.equal(parseWorkdayPostedOn(''), null);
+  });
+
+  it('parses Workday identifier and postings', () => {
+    assert.deepEqual(parseWorkdayIdentifier('nvidia.wd5.myworkdayjobs.com|nvidia|NVIDIAExternalCareerSite'), {
+      host: 'nvidia.wd5.myworkdayjobs.com',
+      tenant: 'nvidia',
+      site: 'NVIDIAExternalCareerSite',
+    });
+    assert.equal(parseWorkdayIdentifier('bad'), null);
+    const jobs = parseWorkdayPostings(
+      [
+        { title: 'GPU Architect', externalPath: '/job/Yokneam/GPU-Architect_JR1', locationsText: 'Israel, Yokneam', postedOn: 'Posted Today' },
+        { title: 'Old', externalPath: '/job/x', locationsText: 'Israel, Tel Aviv', postedOn: 'Posted 30+ Days Ago' },
+        { title: 'US Only', externalPath: '/job/y', locationsText: 'US, CA, Santa Clara', postedOn: 'Posted Today' },
+      ],
+      'NVIDIA',
+      'nvidia.wd5.myworkdayjobs.com',
+      'NVIDIAExternalCareerSite',
+      24,
+      false,
+    );
+    assert.equal(jobs.length, 1);
+    assert.equal(jobs[0].url, 'https://nvidia.wd5.myworkdayjobs.com/en-US/NVIDIAExternalCareerSite/job/Yokneam/GPU-Architect_JR1');
+  });
+
+  it('parses SmartRecruiters postings filtered to Israel + freshness', () => {
+    const recent = new Date(Date.now() - 3 * 3600 * 1000).toISOString();
+    const jobs = parseSmartRecruitersPostings(
+      [
+        { id: '1', name: 'Backend Engineer', releasedDate: recent, location: { city: 'Tel Aviv', country: 'il' } },
+        { id: '2', name: 'Old', releasedDate: '2020-01-01T00:00:00Z', location: { city: 'Tel Aviv', country: 'il' } },
+      ],
+      'acme',
+      'Acme',
+      24,
+      false,
+    );
+    assert.equal(jobs.length, 1);
+    assert.equal(jobs[0].url, 'https://jobs.smartrecruiters.com/acme/1');
+  });
+
+  it('has unique source ids and covers major Israeli employers', () => {
+    const ids = DEFAULT_ISRAELI_SOURCES.map((s) => s.id);
+    assert.equal(new Set(ids).size, ids.length);
+    assert.ok(DEFAULT_ISRAELI_SOURCES.length >= 100);
+    assert.ok(DEFAULT_ISRAELI_SOURCES.some((s) => s.atsType === 'workday'));
+  });
+});

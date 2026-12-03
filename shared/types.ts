@@ -10,6 +10,11 @@ export type AtsType =
   | 'drushim'
   | 'secret_tel_aviv'
   | 'remotive'
+  | 'workday'
+  | 'smartrecruiters'
+  | 'amazon_jobs'
+  | 'microsoft_careers'
+  | 'auto'
   | 'custom_url';
 
 export type UserDecision = 'pending' | 'approved' | 'rejected';

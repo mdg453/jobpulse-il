@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { v4 as uuidv4 } from 'uuid';
-import { isCrawlRunning } from '../crawlers/orchestrator.js';
+import { isCrawlRunning, resolveBrokenSources } from '../crawlers/orchestrator.js';
 import {
   deleteSource,
   getEffectiveGeminiApiKey,
@@ -53,6 +53,19 @@ sourcesRouter.get('/', (_req, res) => {
   res.json({ sources: listSources() });
 });
 
+sourcesRouter.post('/resolve-all', async (_req, res) => {
+  try {
+    const results = await resolveBrokenSources();
+    res.json({
+      repaired: results.filter((r) => r.status === 'repaired').length,
+      notFound: results.filter((r) => r.status === 'not_found').length,
+      results,
+    });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'שגיאה בתיקון המקורות' });
+  }
+});
+
 sourcesRouter.post('/', (req, res) => {
   const { name, atsType, identifier, url } = req.body as {
     name?: string;
@@ -75,7 +88,11 @@ sourcesRouter.post('/', (req, res) => {
           ? `https://jobs.ashbyhq.com/${cleanId}`
           : atsType === 'workable'
             ? `https://apply.workable.com/${cleanId}/`
-            : cleanId);
+            : atsType === 'smartrecruiters'
+              ? `https://jobs.smartrecruiters.com/${cleanId}`
+              : atsType === 'workday'
+                ? `https://${cleanId.split('|')[0]}/${cleanId.split('|')[2] || ''}`
+                : cleanId);
 
   const created = upsertSource({
     id: `custom-${uuidv4().slice(0, 8)}`,

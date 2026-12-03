@@ -164,6 +164,10 @@ export function JobFeed({
                 <option value="ashby">Ashby</option>
                 <option value="workable">Workable</option>
                 <option value="comeet">Comeet</option>
+                <option value="workday">Workday</option>
+                <option value="smartrecruiters">SmartRecruiters</option>
+                <option value="amazon_jobs">Amazon</option>
+                <option value="microsoft_careers">Microsoft</option>
                 <option value="linkedin">LinkedIn</option>
                 <option value="drushim">Drushim</option>
                 <option value="secret_tel_aviv">Secret Tel Aviv</option>

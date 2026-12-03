@@ -3,15 +3,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { v4 as uuidv4 } from 'uuid';
 import type { CompanySource, CrawlRun, CrawlSourceStat } from '../../../shared/types.js';
-import { crawlAshby } from '../crawlers/ashby.js';
-import { crawlComeet } from '../crawlers/comeet.js';
-import { crawlGreenhouse } from '../crawlers/greenhouse.js';
-import { crawlCustomCareerUrl, crawlDrushim, crawlRemotive, crawlSecretTelAviv } from '../crawlers/israeliBoards.js';
+import { crawlWithAutoRepair } from '../crawlers/adapters.js';
 import { DEFAULT_ISRAELI_SOURCES } from '../crawlers/israeliCompanies.js';
-import { crawlLever } from '../crawlers/lever.js';
-import { crawlLinkedInPublic } from '../crawlers/linkedinPublic.js';
 import { normalizeDedupKey, type AdapterContext, type RawJob } from '../crawlers/types.js';
-import { crawlWorkable } from '../crawlers/workable.js';
 
 export interface SnapshotJob {
   id: string;
@@ -64,40 +58,14 @@ async function crawlSource(source: CompanySource, freshnessHours: number): Promi
   };
 
   try {
-    let res: { total: number; jobs: RawJob[] };
-    switch (source.atsType) {
-      case 'greenhouse':
-        res = await crawlGreenhouse(ctx);
-        break;
-      case 'lever':
-        res = await crawlLever(ctx);
-        break;
-      case 'ashby':
-        res = await crawlAshby(ctx);
-        break;
-      case 'workable':
-        res = await crawlWorkable(ctx);
-        break;
-      case 'comeet':
-        res = await crawlComeet(ctx);
-        break;
-      case 'linkedin':
-        res = await crawlLinkedInPublic(ctx);
-        break;
-      case 'drushim':
-        res = await crawlDrushim(ctx);
-        break;
-      case 'secret_tel_aviv':
-        res = await crawlSecretTelAviv(ctx);
-        break;
-      case 'remotive':
-        res = await crawlRemotive(ctx);
-        break;
-      case 'custom_url':
-        res = await crawlCustomCareerUrl(ctx);
-        break;
-      default:
-        res = { total: 0, jobs: [] };
+    const outcome = await crawlWithAutoRepair(ctx);
+    const res = outcome.result;
+    if (outcome.repaired) {
+      // Persist the discovered board on the in-memory source so the snapshot carries it to the next hourly run
+      source.atsType = outcome.repaired.atsType;
+      source.identifier = outcome.repaired.identifier;
+      source.url = outcome.repaired.url;
+      console.log(`[GitHubCrawl] Auto-repaired ${source.name} -> ${source.atsType}/${source.identifier}`);
     }
 
     return {
@@ -114,7 +82,8 @@ async function crawlSource(source: CompanySource, freshnessHours: number): Promi
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    const isSoft = msg.includes('הגביל') || msg.includes('התחברות') || msg.includes('429');
+    const isSoft =
+      msg.includes('הגביל') || msg.includes('התחברות') || msg.includes('429') || msg.includes('לא נמצא לוח');
     return {
       stat: {
         sourceId: source.id,
@@ -142,6 +111,31 @@ async function main() {
     lastCount: 0,
     updatedAt: nowIso,
   }));
+
+  // Reuse ATS boards auto-discovered in the previous hourly run (read back from the deployed snapshot)
+  const prevUrl = process.env.PREVIOUS_SNAPSHOT_URL;
+  if (prevUrl) {
+    try {
+      const res = await fetch(prevUrl, { signal: AbortSignal.timeout(10000) });
+      if (res.ok) {
+        const prev = (await res.json()) as { sources?: CompanySource[] };
+        const prevById = new Map((prev.sources || []).map((p) => [p.id, p]));
+        let reused = 0;
+        for (const s of sources) {
+          const p = prevById.get(s.id);
+          if (p && p.lastStatus === 'ok' && (p.atsType !== s.atsType || p.identifier !== s.identifier)) {
+            s.atsType = p.atsType;
+            s.identifier = p.identifier;
+            s.url = p.url;
+            reused++;
+          }
+        }
+        console.log(`[GitHubCrawl] Reused ${reused} auto-discovered ATS boards from previous snapshot.`);
+      }
+    } catch {
+      console.log('[GitHubCrawl] No previous snapshot available (first run).');
+    }
+  }
 
   console.log(`[GitHubCrawl] Scanning ${sources.length} Israeli & remote sources (window=${freshnessHours}h)...`);
 

@@ -92,14 +92,36 @@ export function parseDrushimHtml(html: string, freshnessHours: number): { total:
 }
 
 export async function crawlDrushim(ctx: AdapterContext): Promise<{ total: number; jobs: RawJob[] }> {
-  const kw = ctx.searchKeywords[0] || '';
-  const url = kw
-    ? `https://www.drushim.co.il/jobs/search/?q=${encodeURIComponent(kw)}&ssaen=1`
-    : 'https://www.drushim.co.il/jobs/search/';
-  const res = await fetchWithTimeout(url);
-  if (!res.ok) throw new Error(`Drushim HTTP ${res.status}`);
-  const html = await res.text();
-  return parseDrushimHtml(html, ctx.freshnessHours);
+  const kw = (ctx.searchKeywords[0] || '').trim();
+  const enc = encodeURIComponent(kw);
+  // Drushim changed its URL scheme over time — try known formats until one answers 200
+  const candidates = [
+    kw ? `https://www.drushim.co.il/jobs/search/${enc}/` : '',
+    kw ? `https://www.drushim.co.il/jobs/?searchterm=${enc}` : '',
+    kw ? `https://www.drushim.co.il/jobs/search/?q=${enc}` : '',
+    'https://www.drushim.co.il/jobs/cat6/',
+    'https://www.drushim.co.il/jobs/',
+    'https://www.drushim.co.il/',
+  ].filter(Boolean);
+
+  let lastStatus = 0;
+  for (const url of candidates) {
+    try {
+      const res = await fetchWithTimeout(url);
+      lastStatus = res.status;
+      if (!res.ok) continue;
+      const html = await res.text();
+      const parsed = parseDrushimHtml(html, ctx.freshnessHours);
+      if (parsed.total > 0 || url === candidates[candidates.length - 1]) {
+        return parsed;
+      }
+    } catch {
+      // try next format
+    }
+  }
+  throw new Error(
+    `Drushim HTTP ${lastStatus || 'n/a'} — מבנה האתר השתנה או שהוא חוסם סריקה אוטומטית (האתר נטען ב-JavaScript)`,
+  );
 }
 
 export async function crawlSecretTelAviv(ctx: AdapterContext): Promise<{ total: number; jobs: RawJob[] }> {

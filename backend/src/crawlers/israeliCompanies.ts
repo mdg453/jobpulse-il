@@ -94,4 +94,50 @@ export const DEFAULT_ISRAELI_SOURCES: SeedSource[] = [
   { id: 'wk-aidoc', name: 'Aidoc', atsType: 'workable', identifier: 'aidoc', url: 'https://apply.workable.com/aidoc/', enabled: true },
   { id: 'wk-cynet', name: 'Cynet', atsType: 'workable', identifier: 'cynet', url: 'https://apply.workable.com/cynet/', enabled: true },
   { id: 'wk-bluevine', name: 'Bluevine', atsType: 'workable', identifier: 'bluevine', url: 'https://apply.workable.com/bluevine/', enabled: true },
+
+  // Big-tech R&D centers in Israel (dedicated public APIs)
+  { id: 'bt-amazon', name: 'Amazon Israel', atsType: 'amazon_jobs', identifier: 'ISR', url: 'https://www.amazon.jobs/en/locations/israel', enabled: true },
+  { id: 'bt-microsoft', name: 'Microsoft Israel', atsType: 'microsoft_careers', identifier: 'Israel', url: 'https://jobs.careers.microsoft.com/global/en/search?lc=Israel', enabled: true },
+
+  // Workday (identifier: host|tenant|site)
+  ...workday('nvidia', 'NVIDIA Israel', 'nvidia.wd5.myworkdayjobs.com|nvidia|NVIDIAExternalCareerSite'),
+  ...workday('intel', 'Intel Israel', 'intel.wd1.myworkdayjobs.com|intel|External'),
+  ...workday('amdocs', 'Amdocs', 'amdocs.wd3.myworkdayjobs.com|amdocs|Amdocs'),
+  ...workday('salesforce', 'Salesforce Israel', 'salesforce.wd12.myworkdayjobs.com|salesforce|External_Career_Site'),
+  ...workday('paypal', 'PayPal Israel', 'paypal.wd1.myworkdayjobs.com|paypal|jobs'),
+  ...workday('dell', 'Dell Israel', 'dell.wd1.myworkdayjobs.com|dell|External'),
+  ...workday('mastercard', 'Mastercard Israel', 'mastercard.wd1.myworkdayjobs.com|mastercard|CorporateCareers'),
+  ...workday('amat', 'Applied Materials Israel', 'amat.wd1.myworkdayjobs.com|amat|External'),
+  ...workday('qualcomm', 'Qualcomm Israel', 'qualcomm.wd5.myworkdayjobs.com|qualcomm|External'),
+  ...workday('hp', 'HP Israel', 'hp.wd5.myworkdayjobs.com|hp|ExternalCareerSite'),
+
+  // Large Israeli employers — ATS auto-discovered on first crawl (Greenhouse/Lever/Ashby/Workable/SmartRecruiters)
+  ...autoResolve([
+    'Check Point', 'CyberArk', 'NICE', 'SentinelOne', 'Armis', 'Claroty', 'Varonis', 'Imperva', 'Transmit Security',
+    'Mobileye', 'SolarEdge', 'Playtika', 'Moon Active', 'Lightricks', 'Via', 'Next Insurance', 'Hippo', 'Pecan',
+    'Sapiens', 'Kaltura', 'Yotpo', 'Bringg', 'Cellebrite', 'Nayax', 'Tabnine', 'AI21 Labs', 'Hailo', 'Innoviz',
+    'Arbe', 'Global-e', 'eToro', 'Plus500', 'Teva', 'Elbit Systems', 'Tower Semiconductor', 'Nova', 'Kornit',
+    'Viz.ai', 'Navan', 'Hunters', 'Upwind', 'Aqua Security', 'Silverfort', 'Pentera', 'Coralogix', 'Firebolt',
+    'Granulate', 'Spot.io', 'Zesty', 'Unit', 'Obligo', 'Nuvei', 'Forter', 'Personetics', 'Sygnia',
+  ]),
 ];
+
+function workday(key: string, name: string, identifier: string): SeedSource[] {
+  const host = identifier.split('|')[0];
+  const site = identifier.split('|')[2];
+  return [{ id: `wd-${key}`, name, atsType: 'workday', identifier, url: `https://${host}/${site}`, enabled: true }];
+}
+
+function autoResolve(names: string[]): SeedSource[] {
+  return names.map((name) => {
+    const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '');
+    return {
+      id: `auto-${slug}`,
+      name,
+      atsType: 'auto' as const,
+      identifier: slug,
+      url: `https://www.google.com/search?q=${encodeURIComponent(`${name} careers Israel`)}`,
+      enabled: true,
+    };
+  });
+}

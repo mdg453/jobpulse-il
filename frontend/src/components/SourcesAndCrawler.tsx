@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Plus, Radar, Trash2 } from 'lucide-react';
+import { Plus, Radar, Trash2, Wrench } from 'lucide-react';
 import { api } from '../api/client';
 import type { AtsType, CompanySource, CrawlRun } from '../../../shared/types';
 
@@ -23,6 +23,8 @@ export function SourcesAndCrawler({
   const [identifier, setIdentifier] = useState('');
   const [url, setUrl] = useState('');
   const [adding, setAdding] = useState(false);
+  const [resolving, setResolving] = useState(false);
+  const [resolveNotice, setResolveNotice] = useState<string | null>(null);
 
   async function handleAdd(e: React.FormEvent) {
     e.preventDefault();
@@ -47,6 +49,24 @@ export function SourcesAndCrawler({
   async function handleDelete(id: string) {
     await api.deleteSource(id);
     onRefresh();
+  }
+
+  async function handleResolveAll() {
+    setResolving(true);
+    setResolveNotice(null);
+    try {
+      const res = await api.resolveBrokenSources();
+      const repairedNames = res.results.filter((r) => r.status === 'repaired').map((r) => `${r.name} (${r.detail})`);
+      setResolveNotice(
+        `תוקנו ${res.repaired} מקורות${repairedNames.length ? `: ${repairedNames.slice(0, 8).join(', ')}` : ''}. ` +
+          `${res.notFound} חברות ללא לוח משרות ציבורי (כנראה מערכת גיוס פנימית). הרץ סריקה מלאה כדי למשוך משרות.`,
+      );
+      onRefresh();
+    } catch (err) {
+      setResolveNotice(err instanceof Error ? err.message : 'שגיאה בתיקון המקורות');
+    } finally {
+      setResolving(false);
+    }
   }
 
   return (
@@ -85,6 +105,9 @@ export function SourcesAndCrawler({
               <option value="lever">Lever</option>
               <option value="ashby">Ashby</option>
               <option value="workable">Workable</option>
+              <option value="smartrecruiters">SmartRecruiters</option>
+              <option value="workday">Workday (host|tenant|site)</option>
+              <option value="auto">זיהוי אוטומטי לפי שם החברה</option>
               <option value="comeet">Comeet (uid:token או URL)</option>
               <option value="custom_url">עמוד קריירה כללי (URL)</option>
             </select>
@@ -126,7 +149,29 @@ export function SourcesAndCrawler({
 
       {/* Sources List */}
       <section className="card">
-        <h2 className="card-title">מקורות פעילים ({sources.filter((s) => s.enabled).length} / {sources.length})</h2>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
+          <h2 className="card-title" style={{ margin: 0 }}>
+            מקורות פעילים ({sources.filter((s) => s.enabled).length} / {sources.length})
+          </h2>
+          <div className="chips-row">
+            <span className="chip chip-good">תקינים: {sources.filter((s) => s.lastStatus === 'ok').length}</span>
+            <span className="chip chip-warn">
+              שבורים: {sources.filter((s) => s.lastStatus === 'error' || s.lastStatus === 'warning').length}
+            </span>
+            <button type="button" className="btn btn-sm" onClick={() => void handleResolveAll()} disabled={resolving}>
+              <Wrench size={14} />
+              {resolving ? 'מאתר מערכות גיוס...' : 'תקן מקורות שבורים אוטומטית'}
+            </button>
+          </div>
+        </div>
+        {resolveNotice && (
+          <div role="status" className="chip chip-info" style={{ margin: '0.75rem 0', padding: '0.5rem 0.85rem', borderRadius: '8px' }}>
+            {resolveNotice}
+          </div>
+        )}
+        <p className="hint" style={{ marginTop: '0.5rem' }}>
+          שגיאת HTTP 404 = מזהה החברה במערכת הגיוס שגוי או שהחברה עברה למערכת אחרת. הסורק מנסה לאתר ולתקן אוטומטית את הלוח הנכון בכל סריקה.
+        </p>
         <div style={{ overflowX: 'auto' }}>
           <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.92rem' }}>
             <thead>

@@ -37,6 +37,7 @@ jobs:
       - name: Crawl live 24h-48h Israeli & remote jobs snapshot
         env:
           FRESHNESS_HOURS: "48"
+          PREVIOUS_SNAPSHOT_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/data/jobs-snapshot.json
         run: npm --prefix backend run crawl:snapshot
 
       - name: Build static SPA for GitHub Pages
