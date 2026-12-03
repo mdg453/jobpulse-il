@@ -3,6 +3,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { isCrawlRunning } from '../crawlers/orchestrator.js';
 import {
   deleteSource,
+  getEffectiveGeminiApiKey,
   getProfile,
   getSettings,
   listCrawlRuns,
@@ -113,7 +114,7 @@ settingsRouter.put('/', (req, res) => {
   const payload = req.body as UpdateSettingsPayload;
   const updated = updateSettings(payload);
   restartScheduler();
-  if (payload.geminiApiKey && getProfile()) {
+  if ((payload.geminiApiKey || payload.geminiModel) && getEffectiveGeminiApiKey() && getProfile()) {
     rescoreExistingJobs(48).catch((err) => console.error('[Settings] Auto-rescore failed:', err));
   }
   res.json({ settings: updated });

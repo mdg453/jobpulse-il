@@ -34,6 +34,7 @@ export function App() {
   const [lastCrawlAt, setLastCrawlAt] = useState<string | null>(null);
   const [modalJobId, setModalJobId] = useState<string | null>(null);
   const [rescoring, setRescoring] = useState(false);
+  const [rescoreNotice, setRescoreNotice] = useState<string | null>(null);
   const [sseRefreshKey, setSseRefreshKey] = useState(0);
   const [connectionError, setConnectionError] = useState<string | null>(null);
 
@@ -140,10 +141,15 @@ export function App() {
   async function handleRescoreAll() {
     setRescoring(true);
     setConnectionError(null);
+    setRescoreNotice(null);
     try {
       const res = await api.rescoreJobs(hoursFilter);
       if (res.error) {
         setConnectionError(`שגיאת Gemini בעת ניתוח המשרות: ${res.error}`);
+      } else if (res.usedGemini) {
+        setRescoreNotice(`נותחו מחדש ${res.rescored} משרות באמצעות Gemini AI!`);
+      } else {
+        setRescoreNotice(`עודכנו ${res.rescored} משרות (במצב בסיסי — בדוק מפתח Gemini בהגדרות).`);
       }
       await loadAll();
     } catch (err) {
@@ -177,6 +183,21 @@ export function App() {
       onTriggerCrawl={handleTriggerCrawl}
       hasProfile={Boolean(profile)}
     >
+      {rescoreNotice && (
+        <div
+          role="status"
+          className="card"
+          style={{
+            marginBottom: '1rem',
+            borderColor: 'var(--success)',
+            color: 'var(--success)',
+            fontWeight: 600,
+          }}
+        >
+          {rescoreNotice}
+        </div>
+      )}
+
       {connectionError && (
         <div
           role="alert"

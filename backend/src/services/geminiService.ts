@@ -726,9 +726,38 @@ ${JSON.stringify(
 }`;
 
   try {
-    const parsed = await callGeminiJson<{ results: ScoredJobResult[] }>(prompt);
-    const map = new Map((parsed.results || []).map((r) => [r.tempId, r]));
-    return jobs.map((j) => map.get(j.tempId) || heuristicScoreJob(profile, j));
+    const parsed = await callGeminiJson<unknown>(prompt);
+    const rawItems: Array<Partial<ScoredJobResult>> = Array.isArray(parsed)
+      ? (parsed as Array<Partial<ScoredJobResult>>)
+      : Array.isArray((parsed as { results?: unknown })?.results)
+        ? ((parsed as { results: Array<Partial<ScoredJobResult>> }).results)
+        : Array.isArray((parsed as { jobs?: unknown })?.jobs)
+          ? ((parsed as { jobs: Array<Partial<ScoredJobResult>> }).jobs)
+          : [];
+
+    const map = new Map<string, Partial<ScoredJobResult>>();
+    rawItems.forEach((r, idx) => {
+      map.set(String(r.tempId ?? idx), r);
+    });
+
+    return jobs.map((j, idx) => {
+      const r = map.get(j.tempId) || (rawItems.length === jobs.length ? rawItems[idx] : undefined);
+      if (!r || !r.hebrewSummary) {
+        return heuristicScoreJob(profile, j, 'תגובת Gemini חסרה תקציר');
+      }
+      const score = Math.max(0, Math.min(100, Number(r.matchScore ?? 60)));
+      const wm = r.workModel && ['remote', 'hybrid', 'onsite', 'unknown'].includes(r.workModel) ? r.workModel : 'unknown';
+      return {
+        tempId: j.tempId,
+        matchScore: score,
+        isRelevant: typeof r.isRelevant === 'boolean' ? r.isRelevant : score >= 55,
+        hebrewSummary: String(r.hebrewSummary),
+        whyItFits: Array.isArray(r.whyItFits) ? r.whyItFits.map(String) : [],
+        gapsOrWatchouts: Array.isArray(r.gapsOrWatchouts) ? r.gapsOrWatchouts.map(String) : [],
+        detectedSkills: Array.isArray(r.detectedSkills) ? r.detectedSkills.map(String) : [],
+        workModel: wm,
+      };
+    });
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
     console.warn('[Gemini] scoreAndSummarizeJobsBatch fell back:', reason);
