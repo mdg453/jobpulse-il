@@ -12,9 +12,29 @@ import type {
   UpdateSettingsPayload,
   UserDecision,
 } from '../../../shared/types';
+import {
+  applyBatchServerless,
+  bulkAnswerServerless,
+  getPackServerless,
+  getServerlessProfileBundle,
+  getServerlessSettings,
+  listJobsServerless,
+  loadSnapshotAndScore,
+  preparePackServerless,
+  sendChatServerless,
+  setJobDecisionServerless,
+  setJobStatusServerless,
+  triggerCloudCrawlDispatch,
+  updateServerlessSettings,
+  uploadCvServerless,
+} from '../serverless/store';
 
 const LS_BACKEND_URL = 'jobpulse_backend_url';
 const LS_ACCESS_TOKEN = 'jobpulse_access_token';
+
+export type AppMode = 'backend' | 'serverless';
+
+let resolvedMode: AppMode | null = null;
 
 export function getBackendBaseUrl(): string {
   const saved = localStorage.getItem(LS_BACKEND_URL);
@@ -32,6 +52,8 @@ export function setBackendConnection(url: string, accessToken: string): void {
 
   if (accessToken.trim()) localStorage.setItem(LS_ACCESS_TOKEN, accessToken.trim());
   else localStorage.removeItem(LS_ACCESS_TOKEN);
+
+  resolvedMode = null;
 }
 
 export function getAccessToken(): string {
@@ -42,6 +64,43 @@ export function buildApiUrl(path: string): string {
   const base = getBackendBaseUrl();
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;
   return `${base}${normalizedPath}`;
+}
+
+export async function detectAppMode(): Promise<AppMode> {
+  if (resolvedMode) return resolvedMode;
+
+  const explicitUrl = getBackendBaseUrl();
+  if (explicitUrl) {
+    resolvedMode = 'backend';
+    return 'backend';
+  }
+
+  // Probe local Vite proxy /api/health when running locally; on GitHub Pages this returns 404 -> seamlessly switch to serverless mode
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 1800);
+    const res = await fetch('/api/health', { signal: controller.signal });
+    clearTimeout(timer);
+    if (res.ok) {
+      const ct = res.headers.get('content-type') || '';
+      if (ct.includes('application/json')) {
+        const data = (await res.json()) as { ok?: boolean };
+        if (data.ok) {
+          resolvedMode = 'backend';
+          return 'backend';
+        }
+      }
+    }
+  } catch {
+    // ignore and use serverless
+  }
+
+  resolvedMode = 'serverless';
+  return 'serverless';
+}
+
+export function getCurrentModeSync(): AppMode {
+  return resolvedMode || (getBackendBaseUrl() ? 'backend' : 'serverless');
 }
 
 async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -60,60 +119,107 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   return (await res.json()) as T;
 }
 
+export function openTailoredCvPreview(jobId: string): void {
+  if (getCurrentModeSync() === 'backend') {
+    const token = getAccessToken();
+    const url = buildApiUrl(
+      `/api/jobs/${encodeURIComponent(jobId)}/tailored-cv.pdf${token ? `?token=${encodeURIComponent(token)}` : ''}`,
+    );
+    window.open(url, '_blank', 'noopener,noreferrer');
+    return;
+  }
+
+  const pack = getPackServerless(jobId);
+  if (!pack?.tailoredCvHtml) return;
+  const blob = new Blob([pack.tailoredCvHtml], { type: 'text/html;charset=utf-8' });
+  const blobUrl = URL.createObjectURL(blob);
+  window.open(blobUrl, '_blank', 'noopener,noreferrer');
+  setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+}
+
 export const api = {
-  health: () =>
-    apiFetch<{
-      ok: boolean;
-      hasProfile: boolean;
-      hasGeminiKey: boolean;
-      crawlerRunning: boolean;
-      lastCrawlAt: string | null;
-      authRequired: boolean;
-    }>('/api/health'),
+  health: async () => {
+    const mode = await detectAppMode();
+    if (mode === 'backend') {
+      return apiFetch<{
+        ok: boolean;
+        hasProfile: boolean;
+        hasGeminiKey: boolean;
+        crawlerRunning: boolean;
+        lastCrawlAt: string | null;
+        authRequired: boolean;
+      }>('/api/health');
+    }
 
-  getProfileBundle: () =>
-    apiFetch<{
-      profile: CandidateProfile | null;
-      questions: ClarifyingQuestion[];
-      chat: ChatMessage[];
-    }>('/api/profile'),
-
-  uploadCv: (file: File) => {
-    const fd = new FormData();
-    fd.append('cv', file);
-    return apiFetch<{
-      profile: CandidateProfile;
-      questions: ClarifyingQuestion[];
-      chat: ChatMessage[];
-      usedFallback: boolean;
-    }>('/api/profile/upload-cv', { method: 'POST', body: fd });
+    const snap = await loadSnapshotAndScore(false);
+    const { profile } = getServerlessProfileBundle();
+    const settings = getServerlessSettings();
+    return {
+      ok: true,
+      hasProfile: Boolean(profile),
+      hasGeminiKey: settings.hasGeminiKey,
+      crawlerRunning: false,
+      lastCrawlAt: snap.generatedAt,
+      authRequired: false,
+    };
   },
 
-  updateProfile: (patch: Partial<CandidateProfile>) =>
-    apiFetch<{ profile: CandidateProfile }>('/api/profile', {
-      method: 'PUT',
-      body: JSON.stringify(patch),
-    }),
+  getProfileBundle: async () => {
+    const mode = await detectAppMode();
+    if (mode === 'backend') {
+      return apiFetch<{
+        profile: CandidateProfile | null;
+        questions: ClarifyingQuestion[];
+        chat: ChatMessage[];
+      }>('/api/profile');
+    }
+    return getServerlessProfileBundle();
+  },
 
-  answerQuestion: (id: string, answer: string) =>
-    apiFetch<{ profile: CandidateProfile; questions: ClarifyingQuestion[] }>(
-      `/api/profile/questions/${encodeURIComponent(id)}/answer`,
-      { method: 'POST', body: JSON.stringify({ answer }) },
-    ),
+  uploadCv: async (file: File) => {
+    const mode = await detectAppMode();
+    if (mode === 'backend') {
+      const fd = new FormData();
+      fd.append('cv', file);
+      return apiFetch<{
+        profile: CandidateProfile;
+        questions: ClarifyingQuestion[];
+        chat: ChatMessage[];
+        usedFallback: boolean;
+      }>('/api/profile/upload-cv', { method: 'POST', body: fd });
+    }
+    const res = await uploadCvServerless(file);
+    await loadSnapshotAndScore(true);
+    return res;
+  },
 
-  bulkAnswerQuestions: (answers: Record<string, string>) =>
-    apiFetch<{ profile: CandidateProfile; questions: ClarifyingQuestion[] }>('/api/profile/questions/bulk-answer', {
-      method: 'POST',
-      body: JSON.stringify({ answers }),
-    }),
+  bulkAnswerQuestions: async (answers: Record<string, string>) => {
+    const mode = await detectAppMode();
+    if (mode === 'backend') {
+      return apiFetch<{ profile: CandidateProfile; questions: ClarifyingQuestion[] }>(
+        '/api/profile/questions/bulk-answer',
+        { method: 'POST', body: JSON.stringify({ answers }) },
+      );
+    }
+    const res = bulkAnswerServerless(answers);
+    await loadSnapshotAndScore(true);
+    return res;
+  },
 
-  sendChat: (message: string) =>
-    apiFetch<{ profile: CandidateProfile; chat: ChatMessage[] }>('/api/profile/chat', {
-      method: 'POST',
-      body: JSON.stringify({ message }),
-    }),
+  sendChat: async (message: string) => {
+    const mode = await detectAppMode();
+    if (mode === 'backend') {
+      return apiFetch<{ profile: CandidateProfile; chat: ChatMessage[] }>('/api/profile/chat', {
+        method: 'POST',
+        body: JSON.stringify({ message }),
+      });
+    }
+    const res = await sendChatServerless(message);
+    await loadSnapshotAndScore(true);
+    return res;
+  },
 
-  listJobs: (params: {
+  listJobs: async (params: {
     hours?: number;
     minScore?: number;
     decision?: UserDecision | 'all';
@@ -121,108 +227,199 @@ export const api = {
     search?: string;
     onlyRelevant?: boolean;
   }) => {
-    const qs = new URLSearchParams();
-    if (params.hours !== undefined) qs.set('hours', String(params.hours));
-    if (params.minScore !== undefined) qs.set('minScore', String(params.minScore));
-    if (params.decision) qs.set('decision', params.decision);
-    if (params.atsType) qs.set('atsType', params.atsType);
-    if (params.search) qs.set('search', params.search);
-    if (params.onlyRelevant) qs.set('onlyRelevant', 'true');
-    return apiFetch<{ jobs: JobPosting[] }>(`/api/jobs?${qs.toString()}`);
+    const mode = await detectAppMode();
+    if (mode === 'backend') {
+      const qs = new URLSearchParams();
+      if (params.hours !== undefined) qs.set('hours', String(params.hours));
+      if (params.minScore !== undefined) qs.set('minScore', String(params.minScore));
+      if (params.decision) qs.set('decision', params.decision);
+      if (params.atsType) qs.set('atsType', params.atsType);
+      if (params.search) qs.set('search', params.search);
+      if (params.onlyRelevant) qs.set('onlyRelevant', 'true');
+      return apiFetch<{ jobs: JobPosting[] }>(`/api/jobs?${qs.toString()}`);
+    }
+    return { jobs: listJobsServerless(params.hours ?? 24) };
   },
 
-  getJobDetail: (id: string) =>
-    apiFetch<{ job: JobPosting; pack: ApplicationPack | null }>(`/api/jobs/${encodeURIComponent(id)}`),
+  getJobDetail: async (id: string) => {
+    const mode = await detectAppMode();
+    if (mode === 'backend') {
+      return apiFetch<{ job: JobPosting; pack: ApplicationPack | null }>(`/api/jobs/${encodeURIComponent(id)}`);
+    }
+    const job = listJobsServerless(0).find((j) => j.id === id);
+    if (!job) throw new Error('המשרה לא נמצאה');
+    return { job, pack: getPackServerless(id) };
+  },
 
-  setJobDecision: (id: string, decision: UserDecision) =>
-    apiFetch<{ job: JobPosting }>(`/api/jobs/${encodeURIComponent(id)}/decision`, {
-      method: 'PATCH',
-      body: JSON.stringify({ decision }),
-    }),
+  setJobDecision: async (id: string, decision: UserDecision) => {
+    const mode = await detectAppMode();
+    if (mode === 'backend') {
+      return apiFetch<{ job: JobPosting }>(`/api/jobs/${encodeURIComponent(id)}/decision`, {
+        method: 'PATCH',
+        body: JSON.stringify({ decision }),
+      });
+    }
+    return { job: setJobDecisionServerless(id, decision) };
+  },
 
-  setJobStatus: (id: string, status: JobPosting['applicationStatus'], log?: string) =>
-    apiFetch<{ job: JobPosting }>(`/api/jobs/${encodeURIComponent(id)}/status`, {
-      method: 'PATCH',
-      body: JSON.stringify({ status, log }),
-    }),
+  setJobStatus: async (id: string, status: JobPosting['applicationStatus'], log?: string) => {
+    const mode = await detectAppMode();
+    if (mode === 'backend') {
+      return apiFetch<{ job: JobPosting }>(`/api/jobs/${encodeURIComponent(id)}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status, log }),
+      });
+    }
+    return { job: setJobStatusServerless(id, status, log) };
+  },
 
-  applyBatch: (jobIds: string[]) =>
-    apiFetch<{ queued: number; jobIds: string[] }>('/api/jobs/apply-batch', {
-      method: 'POST',
-      body: JSON.stringify({ jobIds }),
-    }),
+  applyBatch: async (jobIds: string[]) => {
+    const mode = await detectAppMode();
+    if (mode === 'backend') {
+      return apiFetch<{ queued: number; jobIds: string[] }>('/api/jobs/apply-batch', {
+        method: 'POST',
+        body: JSON.stringify({ jobIds }),
+      });
+    }
+    await applyBatchServerless(jobIds);
+    return { queued: jobIds.length, jobIds };
+  },
 
-  preparePack: (id: string) =>
-    apiFetch<{ job: JobPosting; pack: ApplicationPack }>(`/api/jobs/${encodeURIComponent(id)}/prepare-pack`, {
-      method: 'POST',
-    }),
+  preparePack: async (id: string) => {
+    const mode = await detectAppMode();
+    if (mode === 'backend') {
+      return apiFetch<{ job: JobPosting; pack: ApplicationPack }>(`/api/jobs/${encodeURIComponent(id)}/prepare-pack`, {
+        method: 'POST',
+      });
+    }
+    return preparePackServerless(id);
+  },
 
-  runCrawl: () => apiFetch<{ started: boolean }>('/api/crawl/run', { method: 'POST' }),
+  runCrawl: async () => {
+    const mode = await detectAppMode();
+    if (mode === 'backend') {
+      return apiFetch<{ started: boolean }>('/api/crawl/run', { method: 'POST' });
+    }
+    const dispatched = await triggerCloudCrawlDispatch().catch(() => false);
+    await loadSnapshotAndScore(true);
+    return { started: true, dispatched };
+  },
 
-  getCrawlRuns: () => apiFetch<{ running: boolean; runs: CrawlRun[] }>('/api/crawl/runs'),
+  getCrawlRuns: async () => {
+    const mode = await detectAppMode();
+    if (mode === 'backend') {
+      return apiFetch<{ running: boolean; runs: CrawlRun[] }>('/api/crawl/runs');
+    }
+    const snap = await loadSnapshotAndScore(false);
+    return { running: false, runs: snap.runs };
+  },
 
-  listSources: () => apiFetch<{ sources: CompanySource[] }>('/api/sources'),
+  listSources: async () => {
+    const mode = await detectAppMode();
+    if (mode === 'backend') {
+      return apiFetch<{ sources: CompanySource[] }>('/api/sources');
+    }
+    const snap = await loadSnapshotAndScore(false);
+    return { sources: snap.sources };
+  },
 
-  addSource: (payload: { name: string; atsType: CompanySource['atsType']; identifier: string; url?: string }) =>
-    apiFetch<{ source: CompanySource }>('/api/sources', {
+  addSource: async (payload: { name: string; atsType: CompanySource['atsType']; identifier: string; url?: string }) => {
+    if ((await detectAppMode()) === 'serverless') {
+      throw new Error('הוספת מקור מותאם אישית נתמכת במצב שרת Backend פרטי (Docker/Local).');
+    }
+    return apiFetch<{ source: CompanySource }>('/api/sources', {
       method: 'POST',
       body: JSON.stringify(payload),
-    }),
+    });
+  },
 
-  toggleSource: (id: string, enabled: boolean) =>
-    apiFetch<{ source: CompanySource }>(`/api/sources/${encodeURIComponent(id)}`, {
+  toggleSource: async (id: string, enabled: boolean) => {
+    if ((await detectAppMode()) === 'serverless') {
+      throw new Error('שינוי מקורות קבוע נעשה דרך GitHub Actions או שרת מקומי.');
+    }
+    return apiFetch<{ source: CompanySource }>(`/api/sources/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       body: JSON.stringify({ enabled }),
-    }),
+    });
+  },
 
-  deleteSource: (id: string) =>
-    apiFetch<{ ok: boolean }>(`/api/sources/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  deleteSource: async (id: string) => {
+    if ((await detectAppMode()) === 'serverless') return { ok: true };
+    return apiFetch<{ ok: boolean }>(`/api/sources/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  },
 
-  getSettings: () => apiFetch<{ settings: AppSettings }>('/api/settings'),
+  getSettings: async () => {
+    const mode = await detectAppMode();
+    if (mode === 'backend') {
+      return apiFetch<{ settings: AppSettings }>('/api/settings');
+    }
+    return { settings: getServerlessSettings() };
+  },
 
-  updateSettings: (payload: UpdateSettingsPayload) =>
-    apiFetch<{ settings: AppSettings }>('/api/settings', {
-      method: 'PUT',
-      body: JSON.stringify(payload),
-    }),
+  updateSettings: async (payload: UpdateSettingsPayload) => {
+    const mode = await detectAppMode();
+    if (mode === 'backend') {
+      return apiFetch<{ settings: AppSettings }>('/api/settings', {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      });
+    }
+    const settings = updateServerlessSettings(payload);
+    if (payload.geminiApiKey) {
+      await loadSnapshotAndScore(true);
+    }
+    return { settings };
+  },
 };
 
 export function useEventStream(onEvent: (evt: SsePayload) => void, refreshKey = 0): boolean {
   const [connected, setConnected] = useState(false);
 
   useEffect(() => {
-    const token = getAccessToken();
-    const url = buildApiUrl(`/api/events${token ? `?token=${encodeURIComponent(token)}` : ''}`);
-    const es = new EventSource(url);
+    let es: EventSource | null = null;
+    let cancelled = false;
 
-    const handle = (eventName: SsePayload['type']) => (e: MessageEvent) => {
-      try {
-        const parsed = JSON.parse(e.data) as SsePayload;
-        if (eventName === 'connected') setConnected(true);
-        onEvent(parsed);
-      } catch {
-        // ignore malformed heartbeat
+    detectAppMode().then((mode) => {
+      if (cancelled) return;
+      if (mode === 'serverless') {
+        setConnected(true);
+        return;
       }
-    };
 
-    const events: SsePayload['type'][] = [
-      'connected',
-      'crawl_started',
-      'crawl_progress',
-      'job_discovered',
-      'crawl_finished',
-      'application_update',
-    ];
-    events.forEach((ev) => es.addEventListener(ev, handle(ev)));
+      const token = getAccessToken();
+      const url = buildApiUrl(`/api/events${token ? `?token=${encodeURIComponent(token)}` : ''}`);
+      es = new EventSource(url);
 
-    es.onopen = () => setConnected(true);
-    es.onerror = () => setConnected(false);
+      const handle = (eventName: SsePayload['type']) => (e: MessageEvent) => {
+        try {
+          const parsed = JSON.parse(e.data) as SsePayload;
+          if (eventName === 'connected') setConnected(true);
+          onEvent(parsed);
+        } catch {
+          // ignore
+        }
+      };
+
+      const events: SsePayload['type'][] = [
+        'connected',
+        'crawl_started',
+        'crawl_progress',
+        'job_discovered',
+        'crawl_finished',
+        'application_update',
+      ];
+      events.forEach((ev) => es!.addEventListener(ev, handle(ev)));
+
+      es.onopen = () => setConnected(true);
+      es.onerror = () => setConnected(false);
+    });
 
     return () => {
-      es.close();
+      cancelled = true;
+      es?.close();
       setConnected(false);
     };
-  }, [refreshKey]);
+  }, [onEvent, refreshKey]);
 
   return connected;
 }

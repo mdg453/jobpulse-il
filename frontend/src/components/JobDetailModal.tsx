@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Copy, Download, ExternalLink, Sparkles, X } from 'lucide-react';
-import { api, buildApiUrl, getAccessToken } from '../api/client';
+import { api, openTailoredCvPreview } from '../api/client';
 import type { ApplicationPack, JobPosting } from '../../../shared/types';
 
 interface JobDetailModalProps {
@@ -77,11 +77,6 @@ export function JobDetailModal({ jobId, onClose, onApprovedAndApply }: JobDetail
     setCopiedKey(key);
     setTimeout(() => setCopiedKey(null), 1800);
   }
-
-  const token = getAccessToken();
-  const pdfUrl = job
-    ? buildApiUrl(`/api/jobs/${encodeURIComponent(job.id)}/tailored-cv.pdf${token ? `?token=${encodeURIComponent(token)}` : ''}`)
-    : '';
 
   return (
     <dialog
@@ -166,10 +161,10 @@ export function JobDetailModal({ jobId, onClose, onApprovedAndApply }: JobDetail
               <div style={{ display: 'flex', flexDirection: 'column', gap: '0.9rem', borderTop: '1px solid var(--border-color)', paddingTop: '1rem' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
                   <h2 style={{ margin: 0, fontSize: '1.1rem' }}>חבילת הגשה מותאמת למשרה</h2>
-                  <a href={pdfUrl} target="_blank" rel="noreferrer" className="btn btn-primary btn-sm">
+                  <button type="button" className="btn btn-primary btn-sm" onClick={() => openTailoredCvPreview(job.id)}>
                     <Download size={15} />
-                    הורד קו"ח מותאמים (PDF)
-                  </a>
+                    הורד / הדפס קו"ח מותאמים (PDF)
+                  </button>
                 </div>
 
                 <div className="card" style={{ padding: '0.9rem' }}>

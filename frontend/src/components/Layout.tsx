@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { Briefcase, FileUser, Radar, Send, Settings, Sparkles } from 'lucide-react';
+import { getCurrentModeSync } from '../api/client';
 
 export type NavTab = 'jobs' | 'profile' | 'applications' | 'sources' | 'settings';
 
@@ -87,7 +88,13 @@ export function Layout({
         <div style={{ marginTop: 'auto', fontSize: '0.82rem', color: 'var(--text-muted)' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', marginBottom: '0.35rem' }}>
             <Sparkles size={14} />
-            <span>{sseConnected ? 'חיבור חי פעיל (SSE)' : 'מתחבר לשרת...'}</span>
+            <span>
+              {getCurrentModeSync() === 'serverless'
+                ? 'מצב GitHub Pages (ללא שרת)'
+                : sseConnected
+                  ? 'חיבור חי פעיל (SSE)'
+                  : 'מתחבר לשרת...'}
+            </span>
           </div>
           <div>סריקה אחרונה: {formattedLastCrawl}</div>
         </div>
@@ -100,7 +107,9 @@ export function Layout({
               <span className="pulse-dot" aria-hidden="true" />
               {crawlerRunning
                 ? crawlProgressText || 'סורק כעת משרות חיות...'
-                : `סורק אוטומטי פעיל • כל ${intervalMinutes} דק'`}
+                : getCurrentModeSync() === 'serverless'
+                  ? 'GitHub Actions פעיל • סריקה כל שעה'
+                  : `סורק אוטומטי פעיל • כל ${intervalMinutes} דק'`}
             </span>
           </div>
 

@@ -1,0 +1,15 @@
+{
+  "generatedAt": "2026-12-03T00:00:00.000Z",
+  "run": {
+    "id": "initial-placeholder",
+    "startedAt": "2026-12-03T00:00:00.000Z",
+    "finishedAt": "2026-12-03T00:00:00.000Z",
+    "status": "completed",
+    "totalFetched": 0,
+    "within24hCount": 0,
+    "matchedCount": 0,
+    "sourceStats": []
+  },
+  "sources": [],
+  "jobs": []
+}

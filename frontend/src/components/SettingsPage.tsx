@@ -1,6 +1,13 @@
 import { useEffect, useState } from 'react';
-import { CheckCircle2, Cloud, KeyRound, Save } from 'lucide-react';
-import { api, getAccessToken, getBackendBaseUrl, setBackendConnection } from '../api/client';
+import { CheckCircle2, Cloud, Github, KeyRound, Save } from 'lucide-react';
+import {
+  api,
+  getAccessToken,
+  getBackendBaseUrl,
+  getCurrentModeSync,
+  setBackendConnection,
+} from '../api/client';
+import { getGithubIntegration, setGithubIntegration } from '../serverless/store';
 import type { AppSettings } from '../../../shared/types';
 
 interface SettingsPageProps {
@@ -10,9 +17,15 @@ interface SettingsPageProps {
 }
 
 export function SettingsPage({ settings, onUpdated, onReconnectBackend }: SettingsPageProps) {
+  const mode = getCurrentModeSync();
   const [backendUrl, setBackendUrl] = useState(getBackendBaseUrl());
   const [accessToken, setAccessToken] = useState(getAccessToken());
   const [connSaved, setConnSaved] = useState(false);
+
+  const initialGh = getGithubIntegration();
+  const [ghRepo, setGhRepo] = useState(initialGh.repo);
+  const [ghToken, setGhToken] = useState(initialGh.token);
+  const [ghSaved, setGhSaved] = useState(false);
 
   const [geminiApiKey, setGeminiApiKey] = useState('');
   const [geminiModel, setGeminiModel] = useState(settings?.geminiModel || 'gemini-2.5-flash');
@@ -56,6 +69,13 @@ export function SettingsPage({ settings, onUpdated, onReconnectBackend }: Settin
     setTimeout(() => setConnSaved(false), 2500);
   }
 
+  function handleSaveGithub(e: React.FormEvent) {
+    e.preventDefault();
+    setGithubIntegration(ghRepo, ghToken);
+    setGhSaved(true);
+    setTimeout(() => setGhSaved(false), 2500);
+  }
+
   async function handleSaveServerSettings(e: React.FormEvent) {
     e.preventDefault();
     setSaving(true);
@@ -71,16 +91,25 @@ export function SettingsPage({ settings, onUpdated, onReconnectBackend }: Settin
         freshnessHours,
         applyMode,
         includeRemoteGlobal,
-        smtpHost,
-        smtpPort,
-        smtpUser,
-        ...(smtpPass ? { smtpPass } : {}),
-        smtpFrom,
+        ...(mode === 'backend'
+          ? {
+              smtpHost,
+              smtpPort,
+              smtpUser,
+              ...(smtpPass ? { smtpPass } : {}),
+              smtpFrom,
+            }
+          : {}),
       });
       setGeminiApiKey('');
       setSmtpPass('');
       onUpdated(updated.settings);
-      setSavedNotice('הגדרות השרת נשמרו והמתזמן עודכן!');
+      onReconnectBackend();
+      setSavedNotice(
+        mode === 'serverless'
+          ? 'מפתח ה-Gemini וההגדרות נשמרו בדפדפן שלך! המשרות עודכנו בהתאם.'
+          : 'הגדרות השרת נשמרו והמתזמן עודכן!',
+      );
     } catch (err) {
       setErrNotice(err instanceof Error ? err.message : 'שגיאה בשמירת ההגדרות');
     } finally {
@@ -90,65 +119,31 @@ export function SettingsPage({ settings, onUpdated, onReconnectBackend }: Settin
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-      <h1 style={{ margin: 0, fontSize: '1.5rem' }}>הגדרות וחיבור לענן הפרטי (Self-Hosted)</h1>
+      <h1 style={{ margin: 0, fontSize: '1.5rem' }}>הגדרות המערכת ומנוע ה-AI</h1>
 
-      {/* GitHub Pages -> Private Backend Connection */}
-      <section className="card">
-        <h2 className="card-title">
-          <Cloud size={18} style={{ verticalAlign: 'text-bottom', marginInlineEnd: '0.4rem' }} />
-          חיבור לשרת הפרטי שלך (מיועד ל-GitHub Pages)
-        </h2>
-        <p className="hint">
-          כאשר הממשק מתארח ב-GitHub Pages, הזן כאן את כתובת השרת הפרטי שלך (למשל כתובת Render / Fly.io או <code>http://localhost:3001</code>). הפרטים נשמרים בדפדפן שלך בלבד.
-        </p>
+      <div className="card" style={{ borderColor: 'var(--brand)' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
+          <strong>
+            מצב הרצה פעיל:{' '}
+            {mode === 'serverless'
+              ? 'GitHub Pages + GitHub Actions (חינמי לגמרי, ללא שרת — הנתונים נשמרים בדפדפן שלך)'
+              : 'שרת Backend פרטי (Self-Hosted)'}
+          </strong>
+          <span className="chip chip-good">{mode === 'serverless' ? 'Serverless' : 'Backend'}</span>
+        </div>
+      </div>
 
-        <form onSubmit={handleSaveConnection} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '0.85rem', alignItems: 'end' }}>
-          <div className="field" style={{ margin: 0 }}>
-            <label htmlFor="backend-url">כתובת השרת (Backend URL)</label>
-            <input
-              id="backend-url"
-              type="url"
-              className="input"
-              value={backendUrl}
-              onChange={(e) => setBackendUrl(e.target.value)}
-              placeholder="השאר ריק בפיתוח מקומי או הזן https://my-jobpulse.onrender.com"
-              autoCorrect="off"
-              spellCheck={false}
-            />
-          </div>
-
-          <div className="field" style={{ margin: 0 }}>
-            <label htmlFor="access-token">מפתח גישה אישי (אופציונלי — X-Access-Token)</label>
-            <input
-              id="access-token"
-              type="password"
-              className="input"
-              value={accessToken}
-              onChange={(e) => setAccessToken(e.target.value)}
-              placeholder="אם הגדרת BACKEND_ACCESS_TOKEN בשרת"
-            />
-          </div>
-
-          <button type="submit" className="btn btn-primary">
-            <Save size={16} />
-            שמור חיבור והתחבר
-          </button>
-        </form>
-
-        {connSaved && (
-          <div role="status" className="chip chip-good" style={{ marginTop: '0.75rem' }}>
-            <CheckCircle2 size={15} />
-            חיבור השרת עודכן!
-          </div>
-        )}
-      </section>
-
-      {/* AI, Crawler & Apply Mode Settings */}
+      {/* Primary: Gemini AI & Preferences */}
       <section className="card">
         <h2 className="card-title">
           <KeyRound size={18} style={{ verticalAlign: 'text-bottom', marginInlineEnd: '0.4rem' }} />
-          מנוע Gemini AI, תדירות סריקה ואוטומציית הגשה
+          מפתח Google Gemini API, סינון והתאמת משרות
         </h2>
+        <p className="hint">
+          {mode === 'serverless'
+            ? 'מפתח ה-Gemini נשמר אצלך מקומית בדפדפן (localStorage) ומשמש לניתוח קורות החיים, שאלות השלמה, תקצירים בעברית והתאמת קורות חיים.'
+            : 'המפתח נשמר בשרת הפרטי שלך.'}
+        </p>
 
         <form onSubmit={handleSaveServerSettings}>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '0.9rem' }}>
@@ -173,19 +168,6 @@ export function SettingsPage({ settings, onUpdated, onReconnectBackend }: Settin
                 <option value="gemini-2.5-pro">gemini-2.5-pro (עמוק)</option>
                 <option value="gemini-2.0-flash">gemini-2.0-flash</option>
               </select>
-            </div>
-
-            <div className="field">
-              <label htmlFor="crawl-interval">תדירות סריקה אוטומטית (דקות)</label>
-              <input
-                id="crawl-interval"
-                type="number"
-                min={5}
-                max={1440}
-                className="input"
-                value={crawlIntervalMinutes}
-                onChange={(e) => setCrawlIntervalMinutes(Number(e.target.value))}
-              />
             </div>
 
             <div className="field">
@@ -226,17 +208,30 @@ export function SettingsPage({ settings, onUpdated, onReconnectBackend }: Settin
                 <option value="auto_open_ats">אוטומציה מקסימלית: שליחה אוטומטית ב-ATS פתוח ללא CAPTCHA</option>
               </select>
             </div>
+
+            {mode === 'backend' && (
+              <div className="field">
+                <label htmlFor="crawl-interval">תדירות סריקה אוטומטית (דקות)</label>
+                <input
+                  id="crawl-interval"
+                  type="number"
+                  min={5}
+                  max={1440}
+                  className="input"
+                  value={crawlIntervalMinutes}
+                  onChange={(e) => setCrawlIntervalMinutes(Number(e.target.value))}
+                />
+              </div>
+            )}
           </div>
 
           <div style={{ display: 'flex', gap: '1.5rem', flexWrap: 'wrap', marginBlock: '0.6rem 1.1rem' }}>
-            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem', cursor: 'pointer' }}>
-              <input
-                type="checkbox"
-                checked={crawlerEnabled}
-                onChange={(e) => setCrawlerEnabled(e.target.checked)}
-              />
-              <span>סורק רקע רציף פעיל</span>
-            </label>
+            {mode === 'backend' && (
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem', cursor: 'pointer' }}>
+                <input type="checkbox" checked={crawlerEnabled} onChange={(e) => setCrawlerEnabled(e.target.checked)} />
+                <span>סורק רקע רציף פעיל</span>
+              </label>
+            )}
 
             <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem', cursor: 'pointer' }}>
               <input
@@ -248,35 +243,37 @@ export function SettingsPage({ settings, onUpdated, onReconnectBackend }: Settin
             </label>
           </div>
 
-          <details style={{ marginBottom: '1rem' }}>
-            <summary style={{ cursor: 'pointer', fontWeight: 600 }}>הגדרות SMTP לשליחת קורות חיים במייל (אופציונלי)</summary>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '0.8rem', marginTop: '0.8rem' }}>
-              <div className="field">
-                <label htmlFor="smtp-host">שרת SMTP</label>
-                <input id="smtp-host" className="input" value={smtpHost} onChange={(e) => setSmtpHost(e.target.value)} placeholder="smtp.gmail.com" />
+          {mode === 'backend' && (
+            <details style={{ marginBottom: '1rem' }}>
+              <summary style={{ cursor: 'pointer', fontWeight: 600 }}>הגדרות SMTP לשליחת קורות חיים במייל (אופציונלי)</summary>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '0.8rem', marginTop: '0.8rem' }}>
+                <div className="field">
+                  <label htmlFor="smtp-host">שרת SMTP</label>
+                  <input id="smtp-host" className="input" value={smtpHost} onChange={(e) => setSmtpHost(e.target.value)} placeholder="smtp.gmail.com" />
+                </div>
+                <div className="field">
+                  <label htmlFor="smtp-port">Port</label>
+                  <input id="smtp-port" type="number" className="input" value={smtpPort} onChange={(e) => setSmtpPort(Number(e.target.value))} />
+                </div>
+                <div className="field">
+                  <label htmlFor="smtp-user">משתמש / מייל</label>
+                  <input id="smtp-user" className="input" value={smtpUser} onChange={(e) => setSmtpUser(e.target.value)} />
+                </div>
+                <div className="field">
+                  <label htmlFor="smtp-pass">סיסמה / App Password {settings?.hasSmtpPass ? '(מוגדר)' : ''}</label>
+                  <input id="smtp-pass" type="password" className="input" value={smtpPass} onChange={(e) => setSmtpPass(e.target.value)} />
+                </div>
+                <div className="field">
+                  <label htmlFor="smtp-from">כתובת שולח (From)</label>
+                  <input id="smtp-from" className="input" value={smtpFrom} onChange={(e) => setSmtpFrom(e.target.value)} />
+                </div>
               </div>
-              <div className="field">
-                <label htmlFor="smtp-port">Port</label>
-                <input id="smtp-port" type="number" className="input" value={smtpPort} onChange={(e) => setSmtpPort(Number(e.target.value))} />
-              </div>
-              <div className="field">
-                <label htmlFor="smtp-user">משתמש / מייל</label>
-                <input id="smtp-user" className="input" value={smtpUser} onChange={(e) => setSmtpUser(e.target.value)} />
-              </div>
-              <div className="field">
-                <label htmlFor="smtp-pass">סיסמה / App Password {settings?.hasSmtpPass ? '(מוגדר)' : ''}</label>
-                <input id="smtp-pass" type="password" className="input" value={smtpPass} onChange={(e) => setSmtpPass(e.target.value)} />
-              </div>
-              <div className="field">
-                <label htmlFor="smtp-from">כתובת שולח (From)</label>
-                <input id="smtp-from" className="input" value={smtpFrom} onChange={(e) => setSmtpFrom(e.target.value)} />
-              </div>
-            </div>
-          </details>
+            </details>
+          )}
 
           <button type="submit" className="btn btn-primary" disabled={saving}>
             <Save size={16} />
-            {saving ? 'שומר...' : 'שמור הגדרות שרת'}
+            {saving ? 'שומר ומדרג משרות...' : 'שמור הגדרות'}
           </button>
 
           {savedNotice && (
@@ -290,6 +287,109 @@ export function SettingsPage({ settings, onUpdated, onReconnectBackend }: Settin
             </div>
           )}
         </form>
+      </section>
+
+      {/* GitHub Actions Optional Dispatch */}
+      <section className="card">
+        <h2 className="card-title">
+          <Github size={18} style={{ verticalAlign: 'text-bottom', marginInlineEnd: '0.4rem' }} />
+          הפעלת סריקה והגשה ב-GitHub Actions בלחיצה מהאתר (אופציונלי)
+        </h2>
+        <p className="hint">
+          הסריקה ב-GitHub Actions רצה ממילא כל שעה אוטומטית. אם תרצה שהכפתור "סרוק עכשיו" או הגשה בענן יפעילו גם את ה-Workflow מיד, תוכל להזין כאן Personal Access Token של GitHub (נשמר רק בדפדפן).
+        </p>
+
+        <form onSubmit={handleSaveGithub} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '0.85rem', alignItems: 'end' }}>
+          <div className="field" style={{ margin: 0 }}>
+            <label htmlFor="gh-repo">Repository (owner/name)</label>
+            <input
+              id="gh-repo"
+              className="input"
+              value={ghRepo}
+              onChange={(e) => setGhRepo(e.target.value)}
+              placeholder="mdg453/jobpulse-il"
+              autoCorrect="off"
+              spellCheck={false}
+            />
+          </div>
+
+          <div className="field" style={{ margin: 0 }}>
+            <label htmlFor="gh-pat">GitHub Token (אופציונלי — הרשאת workflow)</label>
+            <input
+              id="gh-pat"
+              type="password"
+              className="input"
+              value={ghToken}
+              onChange={(e) => setGhToken(e.target.value)}
+              placeholder="github_pat_..."
+            />
+          </div>
+
+          <button type="submit" className="btn">
+            <Save size={16} />
+            שמור חיבור GitHub
+          </button>
+        </form>
+
+        {ghSaved && (
+          <div role="status" className="chip chip-good" style={{ marginTop: '0.75rem' }}>
+            <CheckCircle2 size={15} />
+            הגדרות GitHub נשמרו!
+          </div>
+        )}
+      </section>
+
+      {/* Advanced: Private Backend URL */}
+      <section className="card">
+        <details>
+          <summary style={{ cursor: 'pointer', fontWeight: 700 }}>
+            <Cloud size={17} style={{ verticalAlign: 'text-bottom', marginInlineEnd: '0.4rem' }} />
+            מתקדם: חיבור לשרת Backend פרטי (Docker / מקומי ב-localhost:3001)
+          </summary>
+          <p className="hint" style={{ marginTop: '0.6rem' }}>
+            השאר ריק כדי לעבוד במצב GitHub Pages החינמי (Serverless). אם הרצת שרת Docker/מקומי עם Playwright מלא, הזן כאן את הכתובת שלו.
+          </p>
+
+          <form onSubmit={handleSaveConnection} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '0.85rem', alignItems: 'end' }}>
+            <div className="field" style={{ margin: 0 }}>
+              <label htmlFor="backend-url">כתובת השרת (Backend URL)</label>
+              <input
+                id="backend-url"
+                type="url"
+                className="input"
+                value={backendUrl}
+                onChange={(e) => setBackendUrl(e.target.value)}
+                placeholder="השאר ריק למצב GitHub Pages או http://localhost:3001"
+                autoCorrect="off"
+                spellCheck={false}
+              />
+            </div>
+
+            <div className="field" style={{ margin: 0 }}>
+              <label htmlFor="access-token">מפתח גישה אישי (X-Access-Token)</label>
+              <input
+                id="access-token"
+                type="password"
+                className="input"
+                value={accessToken}
+                onChange={(e) => setAccessToken(e.target.value)}
+                placeholder="אופציונלי"
+              />
+            </div>
+
+            <button type="submit" className="btn btn-primary">
+              <Save size={16} />
+              שמור חיבור
+            </button>
+          </form>
+
+          {connSaved && (
+            <div role="status" className="chip chip-good" style={{ marginTop: '0.75rem' }}>
+              <CheckCircle2 size={15} />
+              חיבור השרת עודכן!
+            </div>
+          )}
+        </details>
       </section>
     </div>
   );

@@ -1,5 +1,5 @@
 import { CheckCircle2, Download, ExternalLink, FileText, RefreshCw } from 'lucide-react';
-import { buildApiUrl, getAccessToken } from '../api/client';
+import { buildApiUrl, getAccessToken, getCurrentModeSync, openTailoredCvPreview } from '../api/client';
 import type { JobPosting } from '../../../shared/types';
 
 interface ApplicationsTrackerProps {
@@ -42,9 +42,7 @@ export function ApplicationsTracker({
         <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
           {approvedJobs.map((job) => {
             const st = STATUS_LABELS[job.applicationStatus];
-            const pdfUrl = buildApiUrl(
-              `/api/jobs/${encodeURIComponent(job.id)}/tailored-cv.pdf${token ? `?token=${encodeURIComponent(token)}` : ''}`,
-            );
+            const isBackend = getCurrentModeSync() === 'backend';
             const screenshotUrl = buildApiUrl(
               `/api/jobs/${encodeURIComponent(job.id)}/screenshot${token ? `?token=${encodeURIComponent(token)}` : ''}`,
             );
@@ -76,10 +74,10 @@ export function ApplicationsTracker({
                   </button>
 
                   {job.hasPack && (
-                    <a href={pdfUrl} target="_blank" rel="noreferrer" className="btn btn-sm">
+                    <button type="button" className="btn btn-sm" onClick={() => openTailoredCvPreview(job.id)}>
                       <Download size={14} />
-                      הורד קו"ח מותאמים
-                    </a>
+                      הורד / הדפס קו"ח מותאמים
+                    </button>
                   )}
 
                   <a href={job.applyUrl || job.url} target="_blank" rel="noreferrer" className="btn btn-primary btn-sm">
@@ -99,7 +97,7 @@ export function ApplicationsTracker({
                     נסה הגשה שוב
                   </button>
 
-                  {job.applicationStatus !== 'none' && job.hasPack && (
+                  {isBackend && job.applicationStatus !== 'none' && job.hasPack && (
                     <a href={screenshotUrl} target="_blank" rel="noreferrer" className="btn btn-sm">
                       צילום מצב
                     </a>

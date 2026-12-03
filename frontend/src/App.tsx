@@ -107,13 +107,15 @@ export function App() {
 
   async function handleTriggerCrawl() {
     setCrawlerRunning(true);
-    setCrawlProgressText('שולח בקשת סריקה...');
+    setCrawlProgressText('מעדכן ומדרג משרות...');
     try {
       await api.runCrawl();
+      await loadAll();
     } catch (err) {
+      setConnectionError(err instanceof Error ? err.message : 'שגיאה בהפעלת הסורק');
+    } finally {
       setCrawlerRunning(false);
       setCrawlProgressText('');
-      setConnectionError(err instanceof Error ? err.message : 'שגיאה בהפעלת הסורק');
     }
   }
 
@@ -124,11 +126,13 @@ export function App() {
 
   async function handleApplyBatch(jobIds: string[]) {
     await api.applyBatch(jobIds);
+    await loadAll();
     setActiveTab('applications');
   }
 
   async function handlePreparePack(jobId: string) {
     await api.preparePack(jobId);
+    await loadAll();
     setModalJobId(jobId);
   }
 
@@ -200,6 +204,7 @@ export function App() {
             if (data.profile) setProfile(data.profile);
             if (data.questions) setQuestions(data.questions);
             if (data.chat) setChat(data.chat);
+            void loadAll();
           }}
           onStartScan={() => {
             setActiveTab('jobs');

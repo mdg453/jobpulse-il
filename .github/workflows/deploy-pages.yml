@@ -3,6 +3,8 @@ name: Deploy Frontend to GitHub Pages
 on:
   push:
     branches: [main]
+  schedule:
+    - cron: '0 * * * *'
   workflow_dispatch:
 
 permissions:
@@ -27,8 +29,15 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Install frontend dependencies
-        run: npm --prefix frontend ci
+      - name: Install backend & frontend dependencies
+        run: |
+          npm --prefix backend ci
+          npm --prefix frontend ci
+
+      - name: Crawl live 24h-48h Israeli & remote jobs snapshot
+        env:
+          FRESHNESS_HOURS: "48"
+        run: npm --prefix backend run crawl:snapshot
 
       - name: Build static SPA for GitHub Pages
         env:

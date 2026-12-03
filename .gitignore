@@ -3,8 +3,8 @@ backend/node_modules
 frontend/node_modules
 backend/dist
 frontend/dist
-data
-backend/data
+/data
+/backend/data
 .env
 backend/.env
 frontend/.env

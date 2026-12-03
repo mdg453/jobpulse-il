@@ -1,0 +1,52 @@
+name: Cloud Auto-Apply (Playwright)
+
+on:
+  workflow_dispatch:
+    inputs:
+      job_url:
+        description: "Application URL"
+        required: true
+      company:
+        description: "Company name"
+        required: true
+      title:
+        description: "Job title"
+        required: true
+      ats_type:
+        description: "ATS type"
+        default: "custom_url"
+      apply_mode:
+        description: "assisted or auto_open_ats"
+        default: "assisted"
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install backend dependencies & Playwright Chromium
+        run: |
+          npm --prefix backend ci
+          npx --prefix backend playwright install chromium --with-deps
+
+      - name: Run hybrid application pack & ATS filler
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          CANDIDATE_PROFILE_JSON: ${{ secrets.CANDIDATE_PROFILE_JSON }}
+          JOB_URL: ${{ inputs.job_url }}
+          JOB_COMPANY: ${{ inputs.company }}
+          JOB_TITLE: ${{ inputs.title }}
+          JOB_ATS_TYPE: ${{ inputs.ats_type }}
+          APPLY_MODE: ${{ inputs.apply_mode }}
+        run: npm --prefix backend run apply:cli
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: apply-pack-${{ github.run_id }}
+          path: apply-output/
