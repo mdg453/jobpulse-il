@@ -1,3 +1,4 @@
+import { resolveLinkedInExternalApplyUrl } from '../crawlers/linkedinPublic.js';
 import {
   getApplicationPackByJobId,
   getJobById,
@@ -56,8 +57,27 @@ async function processSingleApplication(jobId: string): Promise<void> {
     updateJobApplicationState(jobId, 'applying', 'מריץ הגשה היברידית...');
     emitAppUpdate(jobId);
 
-    // LinkedIn / Israeli boards that require personal account session -> never bypass auth, provide full ready pack
-    if (job.atsType === 'linkedin' || job.atsType === 'drushim' || job.atsType === 'secret_tel_aviv') {
+    // For LinkedIn jobs, check if there is an external ATS apply URL (Greenhouse/Lever/Comeet/etc.) we can automate
+    let targetJob = job;
+    if (job.atsType === 'linkedin') {
+      let extUrl = !job.applyUrl.includes('linkedin.com') ? job.applyUrl : null;
+      if (!extUrl) {
+        extUrl = await resolveLinkedInExternalApplyUrl(job.externalId);
+      }
+      if (extUrl) {
+        targetJob = { ...job, applyUrl: extUrl };
+      } else {
+        updateJobApplicationState(
+          jobId,
+          'ready_for_manual_submit',
+          'משרה זו משתמשת ב-LinkedIn Easy Apply ודורשת התחברות לחשבון ה-LinkedIn שלך. חבילת ההגשה (קו"ח מותאמים PDF + מכתב מקדים + תשובות) מוכנה — לחץ על "פתח טופס הגשה" לשליחה ב-LinkedIn.',
+        );
+        emitAppUpdate(jobId);
+        return;
+      }
+    }
+
+    if (job.atsType === 'drushim' || job.atsType === 'secret_tel_aviv') {
       updateJobApplicationState(
         jobId,
         'ready_for_manual_submit',
@@ -67,14 +87,14 @@ async function processSingleApplication(jobId: string): Promise<void> {
       return;
     }
 
-    if (job.applyEmail && !job.applyUrl.includes('boards.greenhouse') && !job.applyUrl.includes('lever.co')) {
-      const emailRes = await applyViaEmail(job, profile, pack);
+    if (targetJob.applyEmail && !targetJob.applyUrl.includes('boards.greenhouse') && !targetJob.applyUrl.includes('lever.co')) {
+      const emailRes = await applyViaEmail(targetJob, profile, pack);
       updateJobApplicationState(jobId, emailRes.status, emailRes.log);
       emitAppUpdate(jobId);
       return;
     }
 
-    const pwRes = await applyWithPlaywright(job, profile, pack, settings.applyMode);
+    const pwRes = await applyWithPlaywright(targetJob, profile, pack, settings.applyMode);
     if (pwRes.screenshotPath) {
       updatePackScreenshot(jobId, pwRes.screenshotPath);
     }

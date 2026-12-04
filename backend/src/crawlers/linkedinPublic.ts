@@ -64,6 +64,51 @@ export function parseLinkedInPublicCards(
   return { total: seen.size, jobs };
 }
 
+/** Extracts an external ATS apply URL (e.g. Greenhouse/Lever/Comeet) from LinkedIn's public jobPosting HTML if present. */
+export function extractLinkedInExternalApplyUrl(html: string): string | null {
+  const $ = cheerio.load(html);
+  const candidates: string[] = [];
+
+  const codeRaw = $('#applyUrl').html() || $('#applyUrl').text() || '';
+  const commentMatch = codeRaw.match(/https?:\/\/[^\s"'<>]+/);
+  if (commentMatch?.[0]) candidates.push(commentMatch[0]);
+
+  $('a[data-tracking-control-name*="apply-link-offsite"], a.apply-button[href]').each((_, el) => {
+    const href = $(el).attr('href');
+    if (href) candidates.push(href);
+  });
+
+  for (let raw of candidates) {
+    raw = raw.replace(/&amp;/g, '&').replace(/\\u002F/g, '/');
+    try {
+      const parsed = new URL(raw);
+      if (parsed.hostname.includes('linkedin.com') && parsed.searchParams.get('url')) {
+        raw = decodeURIComponent(parsed.searchParams.get('url')!);
+      }
+      const finalUrl = new URL(raw);
+      if (!finalUrl.hostname.includes('linkedin.com')) {
+        return finalUrl.toString();
+      }
+    } catch {
+      // ignore invalid URL
+    }
+  }
+  return null;
+}
+
+export async function resolveLinkedInExternalApplyUrl(externalId: string): Promise<string | null> {
+  if (!externalId || externalId.startsWith('http')) return null;
+  try {
+    const detailUrl = `https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/${encodeURIComponent(externalId)}`;
+    const res = await fetchWithTimeout(detailUrl, {}, 8000);
+    if (!res.ok) return null;
+    const html = await res.text();
+    return extractLinkedInExternalApplyUrl(html);
+  } catch {
+    return null;
+  }
+}
+
 export async function crawlLinkedInPublic(ctx: AdapterContext): Promise<{ total: number; jobs: RawJob[] }> {
   const queries = ctx.searchKeywords.length > 0 ? ctx.searchKeywords.slice(0, 2) : ['Software Engineer'];
   const allJobs: RawJob[] = [];
@@ -112,6 +157,10 @@ export async function crawlLinkedInPublic(ctx: AdapterContext): Promise<{ total:
         if (desc) {
           job.description = desc.slice(0, 5000);
           job.workModel = inferWorkModel(job.location, desc);
+        }
+        const extApply = extractLinkedInExternalApplyUrl(html);
+        if (extApply) {
+          job.applyUrl = extApply;
         }
       }
     } catch {

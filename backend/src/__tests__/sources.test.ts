@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { extractAtsFromHtml, generateSlugVariants, getKnownCareerPageUrl } from '../crawlers/atsResolver.js';
 import { DEFAULT_ISRAELI_SOURCES } from '../crawlers/israeliCompanies.js';
+import { extractLinkedInExternalApplyUrl } from '../crawlers/linkedinPublic.js';
 import { parseSmartRecruitersPostings } from '../crawlers/smartrecruiters.js';
 import { isExplicitlyForeignJob, isExplicitlyStaleCardText, isWithinFreshnessWindow } from '../crawlers/types.js';
 import { parseWorkdayIdentifier, parseWorkdayPostedOn, parseWorkdayPostings } from '../crawlers/workday.js';
@@ -96,6 +97,14 @@ describe('ATS auto-discovery & new adapters', () => {
     assert.equal(isExplicitlyStaleCardText('Software Engineer Posted a month ago', 2), true);
     assert.equal(isExplicitlyStaleCardText('Software Engineer Posted 19 days ago', 2), true);
     assert.equal(isExplicitlyStaleCardText('Software Engineer Posted 1 day ago', 2), false);
+  });
+
+  it('extracts external ATS apply URLs from LinkedIn jobPosting HTML', () => {
+    const htmlWithComment = `<code id="applyUrl" style="display:none"><!--"https://www.linkedin.com/redir/redirect?url=https%3A%2F%2Fboards.greenhouse.io%2Fzedge%2Fjobs%2F12345"--></code>`;
+    assert.equal(extractLinkedInExternalApplyUrl(htmlWithComment), 'https://boards.greenhouse.io/zedge/jobs/12345');
+
+    const easyApplyOnly = `<div class="jobs-apply-button--top-card">Easy Apply</div>`;
+    assert.equal(extractLinkedInExternalApplyUrl(easyApplyOnly), null);
   });
 
   it('has unique source ids and covers major Israeli employers', () => {
