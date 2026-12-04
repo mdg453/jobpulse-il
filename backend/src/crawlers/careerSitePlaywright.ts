@@ -1,9 +1,14 @@
 import type { RawJob } from './types.js';
-import { inferWorkModel } from './types.js';
+import { inferWorkModel, isExplicitlyForeignJob, isExplicitlyStaleCardText, matchesIsraelOrRemote } from './types.js';
 
 export interface PlaywrightCareerResult {
   html: string;
   jobs: RawJob[];
+}
+
+export interface PlaywrightCareerOptions {
+  /** When true (e.g. global portals like Microsoft), require explicit Israel/Remote-IL keyword in the card text. */
+  requireIsraelInText?: boolean;
 }
 
 /**
@@ -13,6 +18,7 @@ export interface PlaywrightCareerResult {
 export async function crawlCareerPageWithPlaywright(
   url: string,
   companyName: string,
+  options: PlaywrightCareerOptions = {},
 ): Promise<PlaywrightCareerResult> {
   const { chromium } = await import('playwright');
   const browser = await chromium.launch({ headless: true });
@@ -79,20 +85,27 @@ export async function crawlCareerPageWithPlaywright(
     });
 
     const nowIso = new Date().toISOString();
-    const jobs: RawJob[] = extracted.map((item) => ({
-      externalId: item.href,
-      source: `Career Site • ${companyName}`,
-      atsType: 'custom_url',
-      company: companyName,
-      title: item.text,
-      location: 'Israel',
-      workModel: inferWorkModel('', item.text),
-      publishedAt: nowIso,
-      isExactTimestamp: false,
-      url: item.href,
-      applyUrl: item.href,
-      description: `${item.text} — ${companyName} (${item.href})`,
-    }));
+    const jobs: RawJob[] = [];
+    for (const item of extracted) {
+      if (isExplicitlyStaleCardText(item.text, 2)) continue;
+      if (isExplicitlyForeignJob(item.text)) continue;
+      if (options.requireIsraelInText && !matchesIsraelOrRemote(item.text, item.text, false)) continue;
+
+      jobs.push({
+        externalId: item.href,
+        source: `Career Site • ${companyName}`,
+        atsType: 'custom_url',
+        company: companyName,
+        title: item.text,
+        location: 'Israel',
+        workModel: inferWorkModel('', item.text),
+        publishedAt: nowIso,
+        isExactTimestamp: false,
+        url: item.href,
+        applyUrl: item.href,
+        description: `${item.text} — ${companyName} (${item.href})`,
+      });
+    }
 
     return { html, jobs };
   } finally {

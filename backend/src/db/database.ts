@@ -135,6 +135,21 @@ export function initDatabase(customPath?: string): DatabaseSync {
   seedDefaultSources(db);
   seedDefaultSettings(db);
 
+  // Clean up any foreign/stale jobs that leaked from global Playwright career portals before strict filtering
+  db.exec(`
+    DELETE FROM jobs
+    WHERE ats_type IN ('microsoft_careers', 'custom_url')
+      AND user_decision = 'pending'
+      AND (
+        LOWER(title) LIKE '%india%'
+        OR LOWER(title) LIKE '%telangana%'
+        OR LOWER(title) LIKE '%hyderabad%'
+        OR LOWER(title) LIKE '%month ago%'
+        OR LOWER(title) LIKE '%months ago%'
+        OR LOWER(title) LIKE '%days ago%'
+      );
+  `);
+
   if (!customPath) {
     dbInstance = db;
   }

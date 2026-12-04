@@ -16,7 +16,7 @@ import { sseBus } from '../services/sseBus.js';
 import type { CandidateProfile, CompanySource, CrawlRun, CrawlSourceStat, JobPosting } from '../../../shared/types.js';
 import { crawlWithAutoRepair, RESOLVABLE_ATS } from './adapters.js';
 import { resolveAtsForCompany } from './atsResolver.js';
-import { normalizeDedupKey, type AdapterContext, type RawJob } from './types.js';
+import { isExplicitlyForeignJob, isExplicitlyStaleCardText, normalizeDedupKey, type AdapterContext, type RawJob } from './types.js';
 
 let activeCrawl = false;
 
@@ -52,6 +52,8 @@ function deriveSearchKeywords(profile: CandidateProfile | null): string[] {
 }
 
 function preFilterByProfile(raw: RawJob, profile: CandidateProfile | null): boolean {
+  if (isExplicitlyForeignJob(`${raw.title} ${raw.location}`)) return false;
+  if (isExplicitlyStaleCardText(raw.title, 2)) return false;
   if (!profile) return true;
 
   const blocked = profile.preferences.blockedCompanies.map((c) => c.toLowerCase().trim()).filter(Boolean);

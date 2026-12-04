@@ -3,7 +3,7 @@ import { describe, it } from 'node:test';
 import { extractAtsFromHtml, generateSlugVariants, getKnownCareerPageUrl } from '../crawlers/atsResolver.js';
 import { DEFAULT_ISRAELI_SOURCES } from '../crawlers/israeliCompanies.js';
 import { parseSmartRecruitersPostings } from '../crawlers/smartrecruiters.js';
-import { isWithinFreshnessWindow } from '../crawlers/types.js';
+import { isExplicitlyForeignJob, isExplicitlyStaleCardText, isWithinFreshnessWindow } from '../crawlers/types.js';
 import { parseWorkdayIdentifier, parseWorkdayPostedOn, parseWorkdayPostings } from '../crawlers/workday.js';
 
 describe('ATS auto-discovery & new adapters', () => {
@@ -88,6 +88,14 @@ describe('ATS auto-discovery & new adapters', () => {
     assert.ok(getKnownCareerPageUrl('Check Point')?.includes('checkpoint.com'));
     assert.equal(getKnownCareerPageUrl('Wix', 'wix'), 'https://careers.wix.com/positions');
     assert.equal(getKnownCareerPageUrl('monday.com', 'mondaydotcom'), 'https://monday.com/careers');
+  });
+
+  it('rejects foreign locations and stale card timestamps', () => {
+    assert.equal(isExplicitlyForeignJob('Applied AI Engineer IIIndia, Telangana, HyderabadPosted a month ago'), true);
+    assert.equal(isExplicitlyForeignJob('Software Engineer - Tel Aviv, Israel'), false);
+    assert.equal(isExplicitlyStaleCardText('Software Engineer Posted a month ago', 2), true);
+    assert.equal(isExplicitlyStaleCardText('Software Engineer Posted 19 days ago', 2), true);
+    assert.equal(isExplicitlyStaleCardText('Software Engineer Posted 1 day ago', 2), false);
   });
 
   it('has unique source ids and covers major Israeli employers', () => {

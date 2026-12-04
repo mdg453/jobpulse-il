@@ -109,6 +109,34 @@ export function matchesIsraelOrRemote(location: string, description: string, inc
   return false;
 }
 
+const FOREIGN_LOCATIONS = [
+  'india', 'hyderabad', 'bangalore', 'bengaluru', 'telangana', 'pune', 'chennai', 'noida', 'gurgaon',
+  'united states', 'usa', 'california', 'seattle', 'redmond', 'new york', 'texas', 'austin', 'san francisco',
+  'united kingdom', 'london', 'dublin', 'ireland', 'germany', 'berlin', 'munich', 'poland', 'warsaw',
+  'canada', 'toronto', 'vancouver', 'singapore', 'china', 'beijing', 'shanghai', 'tokyo', 'japan', 'australia',
+  'sydney', 'brazil', 'mexico', 'france', 'paris', 'spain', 'madrid', 'netherlands', 'amsterdam', 'romania',
+];
+
+/** Returns true if text explicitly mentions a foreign country/city without mentioning Israel. */
+export function isExplicitlyForeignJob(text: string): boolean {
+  const lower = (text || '').toLowerCase();
+  if (ISRAEL_KEYWORDS.some((kw) => lower.includes(kw))) return false;
+  return FOREIGN_LOCATIONS.some((loc) => lower.includes(loc));
+}
+
+/** Returns true if a card snippet explicitly states it was posted > maxDays days ago. */
+export function isExplicitlyStaleCardText(text: string, maxDays = 2): boolean {
+  const lower = (text || '').toLowerCase();
+  if (lower.includes('a month ago') || lower.includes('months ago') || lower.includes('weeks ago') || lower.includes('30+ days')) {
+    return true;
+  }
+  const dayMatch = lower.match(/(\d+)\s+days?\s+ago/);
+  if (dayMatch && Number(dayMatch[1]) > maxDays) return true;
+  const weekMatch = lower.match(/(\d+)\s+weeks?\s+ago/);
+  if (weekMatch && Number(weekMatch[1]) >= 1) return true;
+  return false;
+}
+
 export function normalizeDedupKey(company: string, title: string, url: string): string {
   const clean = (s: string) => s.toLowerCase().replace(/[^a-z0-9\u0590-\u05FF]+/g, ' ').trim();
   const urlBase = url.split('?')[0].replace(/\/+$/, '').toLowerCase();
