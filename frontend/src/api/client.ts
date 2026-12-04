@@ -276,6 +276,11 @@ export const api = {
     return { job: setJobStatusServerless(id, status, log) };
   },
 
+  removeFromTracker: async (id: string) => {
+    await api.setJobDecision(id, 'rejected');
+    return api.setJobStatus(id, 'none', '');
+  },
+
   applyBatch: async (jobIds: string[]) => {
     const mode = await detectAppMode();
     if (mode === 'backend') {

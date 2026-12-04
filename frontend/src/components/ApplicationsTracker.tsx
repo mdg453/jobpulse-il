@@ -1,4 +1,4 @@
-import { CheckCircle2, Download, ExternalLink, FileText, RefreshCw } from 'lucide-react';
+import { CheckCircle2, Download, ExternalLink, FileText, RefreshCw, Trash2 } from 'lucide-react';
 import { buildApiUrl, getAccessToken, getCurrentModeSync, openTailoredCvPreview } from '../api/client';
 import type { JobPosting } from '../../../shared/types';
 
@@ -7,6 +7,8 @@ interface ApplicationsTrackerProps {
   onOpenDetail: (jobId: string) => void;
   onMarkSubmitted: (jobId: string) => void;
   onRetryApply: (jobId: string) => void;
+  onRemoveFromTracker: (jobId: string) => void;
+  onClearTracker: (jobIds: string[]) => void;
 }
 
 const STATUS_LABELS: Record<JobPosting['applicationStatus'], { text: string; cls: string }> = {
@@ -25,13 +27,27 @@ export function ApplicationsTracker({
   onOpenDetail,
   onMarkSubmitted,
   onRetryApply,
+  onRemoveFromTracker,
+  onClearTracker,
 }: ApplicationsTrackerProps) {
   const approvedJobs = jobs.filter((j) => j.userDecision === 'approved' || j.applicationStatus !== 'none');
   const token = getAccessToken();
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-      <h1 style={{ margin: 0, fontSize: '1.5rem' }}>מעקב הגשות וחבילות מותאמות</h1>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
+        <h1 style={{ margin: 0, fontSize: '1.5rem' }}>מעקב הגשות וחבילות מותאמות</h1>
+        {approvedJobs.length > 0 && (
+          <button
+            type="button"
+            className="btn btn-danger btn-sm"
+            onClick={() => onClearTracker(approvedJobs.map((j) => j.id))}
+          >
+            <Trash2 size={14} />
+            הסר הכל מהמעקב ({approvedJobs.length})
+          </button>
+        )}
+      </div>
 
       {approvedJobs.length === 0 ? (
         <div className="card" style={{ textAlign: 'center', padding: '2.2rem 1rem' }}>
@@ -102,6 +118,15 @@ export function ApplicationsTracker({
                       צילום מצב
                     </a>
                   )}
+
+                  <button
+                    type="button"
+                    className="btn btn-danger btn-sm"
+                    onClick={() => onRemoveFromTracker(job.id)}
+                  >
+                    <Trash2 size={14} />
+                    הסר ממעקב
+                  </button>
                 </div>
               </article>
             );

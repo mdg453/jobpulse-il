@@ -164,6 +164,18 @@ export function App() {
     setJobs((prev) => prev.map((j) => (j.id === jobId ? res.job : j)));
   }
 
+  async function handleRemoveFromTracker(jobId: string) {
+    const res = await api.removeFromTracker(jobId);
+    setJobs((prev) => prev.map((j) => (j.id === jobId ? res.job : j)));
+  }
+
+  async function handleClearTracker(jobIds: string[]) {
+    for (const id of jobIds) {
+      const res = await api.removeFromTracker(id);
+      setJobs((prev) => prev.map((j) => (j.id === id ? res.job : j)));
+    }
+  }
+
   const pendingJobsCount = jobs.filter((j) => j.userDecision === 'pending').length;
   const approvedCount = jobs.filter((j) => j.userDecision === 'approved').length;
   const unansweredCount = questions.filter((q) => !q.answer).length;
@@ -259,6 +271,8 @@ export function App() {
           onOpenDetail={(id) => setModalJobId(id)}
           onMarkSubmitted={(id) => void handleMarkSubmitted(id)}
           onRetryApply={(id) => void handleApplyBatch([id])}
+          onRemoveFromTracker={(id) => void handleRemoveFromTracker(id)}
+          onClearTracker={(ids) => void handleClearTracker(ids)}
         />
       )}
 
