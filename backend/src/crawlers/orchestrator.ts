@@ -197,9 +197,9 @@ export async function resolveBrokenSources(): Promise<
           s.id,
           'warning',
           0,
-          'לא נמצא לוח משרות ציבורי (נבדקו Greenhouse/Lever/Ashby/Workable/SmartRecruiters/Comeet/Workday ועמוד הקריירה באתר החברה) — כנראה מערכת גיוס פנימית. אפשר להוסיף ידנית.',
+          'לא נמצא לוח משרות נגיש אוטומטית (ייתכן שהאתר חוסם סריקה אוטומטית).',
         );
-        results.push({ id: s.id, name: s.name, status: 'not_found', detail: 'no public ATS board' });
+        results.push({ id: s.id, name: s.name, status: 'not_found', detail: 'no accessible careers page' });
       }
     }),
     4,

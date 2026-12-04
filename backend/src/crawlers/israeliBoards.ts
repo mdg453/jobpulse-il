@@ -1,4 +1,5 @@
 import * as cheerio from 'cheerio';
+import { crawlCareerPageWithPlaywright } from './careerSitePlaywright.js';
 import {
   extractEmailFromText,
   fetchWithTimeout,
@@ -242,51 +243,71 @@ export async function crawlRemotive(ctx: AdapterContext): Promise<{ total: numbe
 }
 
 export async function crawlCustomCareerUrl(ctx: AdapterContext): Promise<{ total: number; jobs: RawJob[] }> {
-  const res = await fetchWithTimeout(ctx.source.url);
-  if (!res.ok) throw new Error(`Custom URL HTTP ${res.status}`);
-  const html = await res.text();
-  const $ = cheerio.load(html);
-  const jobs: RawJob[] = [];
-  const seen = new Set<string>();
+  let staticJobs: RawJob[] = [];
+  try {
+    const res = await fetchWithTimeout(ctx.source.url);
+    if (res.ok) {
+      const html = await res.text();
+      const $ = cheerio.load(html);
+      const seen = new Set<string>();
 
-  $('a[href]').each((_, el) => {
-    const href = $(el).attr('href') || '';
-    const text = $(el).text().replace(/\s+/g, ' ').trim();
-    const lowerHref = href.toLowerCase();
-    const looksLikeJob =
-      (lowerHref.includes('job') ||
-        lowerHref.includes('career') ||
-        lowerHref.includes('position') ||
-        lowerHref.includes('opening') ||
-        lowerHref.includes('role')) &&
-      text.length >= 4 &&
-      text.length <= 90;
-    if (!looksLikeJob) return;
+      $('a[href]').each((_, el) => {
+        const href = $(el).attr('href') || '';
+        const text = $(el).text().replace(/\s+/g, ' ').trim();
+        const lowerHref = href.toLowerCase();
+        const lowerText = text.toLowerCase();
+        const isNavNoise =
+          lowerText === 'careers' ||
+          lowerText === 'jobs' ||
+          lowerText === 'join us' ||
+          lowerText === 'open positions' ||
+          lowerText === 'learn more';
+        const looksLikeJob =
+          !isNavNoise &&
+          (lowerHref.includes('job') ||
+            lowerHref.includes('career') ||
+            lowerHref.includes('position') ||
+            lowerHref.includes('opening') ||
+            lowerHref.includes('role')) &&
+          text.length >= 4 &&
+          text.length <= 95;
+        if (!looksLikeJob) return;
 
-    let fullUrl = href;
-    try {
-      fullUrl = new URL(href, ctx.source.url).toString();
-    } catch {
-      return;
+        let fullUrl = href;
+        try {
+          fullUrl = new URL(href, ctx.source.url).toString();
+        } catch {
+          return;
+        }
+        if (seen.has(fullUrl)) return;
+        seen.add(fullUrl);
+
+        staticJobs.push({
+          externalId: fullUrl,
+          source: `Career Site • ${ctx.source.name}`,
+          atsType: 'custom_url',
+          company: ctx.source.name,
+          title: text,
+          location: 'Israel',
+          workModel: inferWorkModel('', text),
+          publishedAt: new Date().toISOString(),
+          isExactTimestamp: false,
+          url: fullUrl,
+          applyUrl: fullUrl,
+          description: `${text} — ${ctx.source.name} (${fullUrl})`,
+        });
+      });
     }
-    if (seen.has(fullUrl)) return;
-    seen.add(fullUrl);
+  } catch {
+    // Fall through to Playwright JS-rendered crawl
+  }
 
-    jobs.push({
-      externalId: fullUrl,
-      source: `Custom • ${ctx.source.name}`,
-      atsType: 'custom_url',
-      company: ctx.source.name,
-      title: text,
-      location: 'Israel',
-      workModel: inferWorkModel('', text),
-      publishedAt: new Date().toISOString(),
-      isExactTimestamp: false,
-      url: fullUrl,
-      applyUrl: fullUrl,
-      description: `${text} — ${ctx.source.name} (${fullUrl})`,
-    });
-  });
+  if (staticJobs.length >= 2) {
+    return { total: staticJobs.length, jobs: staticJobs.slice(0, 45) };
+  }
 
-  return { total: jobs.length, jobs: jobs.slice(0, 40) };
+  // Fallback: render JS-heavy career portal with Playwright Chromium
+  const pw = await crawlCareerPageWithPlaywright(ctx.source.url, ctx.source.name);
+  const merged = pw.jobs.length > 0 ? pw.jobs : staticJobs;
+  return { total: merged.length, jobs: merged.slice(0, 45) };
 }

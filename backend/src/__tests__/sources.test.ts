@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { extractAtsFromHtml, generateSlugVariants } from '../crawlers/atsResolver.js';
+import { extractAtsFromHtml, generateSlugVariants, getKnownCareerPageUrl } from '../crawlers/atsResolver.js';
 import { DEFAULT_ISRAELI_SOURCES } from '../crawlers/israeliCompanies.js';
 import { parseSmartRecruitersPostings } from '../crawlers/smartrecruiters.js';
 import { isWithinFreshnessWindow } from '../crawlers/types.js';
@@ -81,6 +81,13 @@ describe('ATS auto-discovery & new adapters', () => {
         (h) => h.atsType === 'workday' && h.identifier === 'cyberark.wd1.myworkdayjobs.com|cyberark|CyberArkCareers',
       ),
     );
+  });
+
+  it('resolves known career site URLs for major Israeli employers', () => {
+    assert.equal(getKnownCareerPageUrl('Mobileye'), 'https://careers.mobileye.com/jobs');
+    assert.ok(getKnownCareerPageUrl('Check Point')?.includes('checkpoint.com'));
+    assert.equal(getKnownCareerPageUrl('Wix', 'wix'), 'https://careers.wix.com/positions');
+    assert.equal(getKnownCareerPageUrl('monday.com', 'mondaydotcom'), 'https://monday.com/careers');
   });
 
   it('has unique source ids and covers major Israeli employers', () => {

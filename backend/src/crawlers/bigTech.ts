@@ -1,3 +1,4 @@
+import { crawlCareerPageWithPlaywright } from './careerSitePlaywright.js';
 import {
   fetchWithTimeout,
   inferWorkModel,
@@ -110,45 +111,54 @@ export async function crawlMicrosoftCareers(ctx: AdapterContext): Promise<{ tota
 async function crawlMicrosoftCareersLegacy(ctx: AdapterContext): Promise<{ total: number; jobs: RawJob[] }> {
   const url =
     'https://gcsservices.careers.microsoft.com/search/api/v1/search?lc=Israel&l=en_us&pg=1&pgSz=50&o=Recent&flt=true';
-  const res = await fetchWithTimeout(url).catch(() => {
-    throw new Error('Microsoft Careers: שני ה-API הציבוריים לא זמינים (ייתכן שמיקרוסופט שינו את האתר)');
-  });
-  if (!res.ok) throw new Error(`Microsoft Careers HTTP ${res.status}`);
-  const json = (await res.json()) as {
-    operationResult?: {
-      result?: {
-        totalJobs?: number;
-        jobs?: Array<{
-          jobId?: string;
-          title?: string;
-          postingDate?: string;
-          properties?: { primaryLocation?: string; description?: string; workSiteFlexibility?: string };
-        }>;
+  try {
+    const res = await fetchWithTimeout(url);
+    if (res.ok) {
+      const json = (await res.json()) as {
+        operationResult?: {
+          result?: {
+            totalJobs?: number;
+            jobs?: Array<{
+              jobId?: string;
+              title?: string;
+              postingDate?: string;
+              properties?: { primaryLocation?: string; description?: string; workSiteFlexibility?: string };
+            }>;
+          };
+        };
       };
-    };
-  };
-  const list = json.operationResult?.result?.jobs || [];
-  const jobs: RawJob[] = [];
-  for (const j of list) {
-    if (!j.jobId || !j.title || !j.postingDate) continue;
-    if (!isWithinFreshnessWindow(j.postingDate, ctx.freshnessHours)) continue;
-    const loc = j.properties?.primaryLocation || 'Israel';
-    const desc = stripHtml(j.properties?.description || '');
-    const link = `https://jobs.careers.microsoft.com/global/en/job/${j.jobId}`;
-    jobs.push({
-      externalId: j.jobId,
-      source: 'Microsoft Careers (Israel)',
-      atsType: 'microsoft_careers',
-      company: 'Microsoft',
-      title: j.title,
-      location: loc,
-      workModel: inferWorkModel(`${loc} ${j.properties?.workSiteFlexibility || ''}`, desc),
-      publishedAt: new Date(j.postingDate).toISOString(),
-      isExactTimestamp: true,
-      url: link,
-      applyUrl: link,
-      description: desc || j.title,
-    });
+      const list = json.operationResult?.result?.jobs || [];
+      const jobs: RawJob[] = [];
+      for (const j of list) {
+        if (!j.jobId || !j.title || !j.postingDate) continue;
+        if (!isWithinFreshnessWindow(j.postingDate, ctx.freshnessHours)) continue;
+        const loc = j.properties?.primaryLocation || 'Israel';
+        const desc = stripHtml(j.properties?.description || '');
+        const link = `https://jobs.careers.microsoft.com/global/en/job/${j.jobId}`;
+        jobs.push({
+          externalId: j.jobId,
+          source: 'Microsoft Careers (Israel)',
+          atsType: 'microsoft_careers',
+          company: 'Microsoft',
+          title: j.title,
+          location: loc,
+          workModel: inferWorkModel(`${loc} ${j.properties?.workSiteFlexibility || ''}`, desc),
+          publishedAt: new Date(j.postingDate).toISOString(),
+          isExactTimestamp: true,
+          url: link,
+          applyUrl: link,
+          description: desc || j.title,
+        });
+      }
+      return { total: json.operationResult?.result?.totalJobs ?? list.length, jobs };
+    }
+  } catch {
+    // Fall back to Playwright browser rendering of Microsoft Careers Israel page
   }
-  return { total: json.operationResult?.result?.totalJobs ?? list.length, jobs };
+
+  const pw = await crawlCareerPageWithPlaywright(
+    'https://jobs.careers.microsoft.com/global/en/search?lc=Israel',
+    'Microsoft',
+  );
+  return { total: pw.jobs.length, jobs: pw.jobs };
 }

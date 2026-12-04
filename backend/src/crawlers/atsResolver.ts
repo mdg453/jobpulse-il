@@ -1,4 +1,5 @@
 import type { AtsType } from '../../../shared/types.js';
+import { crawlCareerPageWithPlaywright } from './careerSitePlaywright.js';
 import { fetchWithTimeout } from './types.js';
 
 export interface ResolvedAts {
@@ -177,6 +178,67 @@ const DOMAIN_HINTS: Record<string, string[]> = {
   bringg: ['bringg.com'],
 };
 
+/** Direct career portal URLs for major Israeli employers so we never ask the user to add them manually. */
+export const KNOWN_CAREER_PAGES: Record<string, string> = {
+  checkpoint: 'https://careers.checkpoint.com/index.php?m=cpcareers&a=search&country=Israel',
+  mobileye: 'https://careers.mobileye.com/jobs',
+  cyberark: 'https://www.cyberark.com/careers/open-positions/',
+  elbitsystems: 'https://elbitsystems.com/careers/',
+  wix: 'https://careers.wix.com/positions',
+  monday: 'https://monday.com/careers',
+  mondaydotcom: 'https://monday.com/careers',
+  mondaycom: 'https://monday.com/careers',
+  teva: 'https://careers.tevapharm.com/search/?locationsearch=Israel',
+  solaredge: 'https://www.solaredge.com/en/careers/open-positions',
+  playtika: 'https://www.playtika.com/careers/',
+  sentinelone: 'https://www.sentinelone.com/jobs/',
+  claroty: 'https://claroty.com/company/careers',
+  imperva: 'https://www.imperva.com/company/careers/',
+  varonis: 'https://www.varonis.com/careers',
+  rapyd: 'https://www.rapyd.net/careers/',
+  tipalti: 'https://tipalti.com/careers/',
+  etoro: 'https://www.etoro.com/about/careers/',
+  tabnine: 'https://www.tabnine.com/careers/',
+  silverfort: 'https://www.silverfort.com/careers/',
+  upwind: 'https://www.upwind.io/careers',
+  zesty: 'https://zesty.co/careers/',
+  aquasecurity: 'https://www.aquasec.com/about-us/careers/',
+  cellebrite: 'https://cellebrite.com/en/careers/',
+  hailo: 'https://hailo.ai/careers/',
+  innoviz: 'https://innoviz.tech/careers',
+  kornit: 'https://kornit.com/careers/',
+  navan: 'https://navan.com/careers',
+  nayax: 'https://www.nayax.com/careers/',
+  nextinsurance: 'https://www.nextinsurance.com/careers/',
+  nova: 'https://www.novami.com/careers/',
+  nuvei: 'https://nuvei.com/company/careers/',
+  pecan: 'https://www.pecan.ai/careers/',
+  pentera: 'https://pentera.io/careers/',
+  personetics: 'https://personetics.com/careers/',
+  plus500: 'https://www.plus500.com/en/aboutus/careers',
+  sapiens: 'https://www.sapiens.com/careers/',
+  sygnia: 'https://www.sygnia.co/careers/',
+  towersemiconductor: 'https://towersemi.com/careers/',
+  lusha: 'https://www.lusha.com/careers/',
+  papayaglobal: 'https://www.papayaglobal.com/careers/',
+  starkware: 'https://starkware.co/careers/',
+  verbit: 'https://verbit.ai/careers/',
+  env0: 'https://www.env0.com/careers',
+  cyera: 'https://www.cyera.io/careers',
+  aidoc: 'https://www.aidoc.com/about/careers/',
+  cynet: 'https://www.cynet.com/careers/',
+  granulate: 'https://granulate.io/careers/',
+  arbe: 'https://arberobotics.com/careers/',
+};
+
+export function getKnownCareerPageUrl(name: string, identifier = ''): string | null {
+  for (const raw of [identifier, name]) {
+    const key = raw.toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (key && KNOWN_CAREER_PAGES[key]) return KNOWN_CAREER_PAGES[key];
+  }
+  return null;
+}
+
 function candidateDomains(name: string, identifier: string): string[] {
   const keys = [identifier, name].map((s) => s.toLowerCase().replace(/[^a-z0-9]/g, '')).filter(Boolean);
   const out: string[] = [];
@@ -343,5 +405,26 @@ export async function discoverFromCareersSite(name: string, identifier = ''): Pr
       if (v) return v;
     }
   }
+
+  // Fallback for JS-rendered company career portals (Mobileye, Check Point, Wix, monday.com, etc.):
+  // Render with Playwright to detect dynamically injected ATS widgets or use the career page directly as custom_url
+  const knownUrl = getKnownCareerPageUrl(name, identifier);
+  if (knownUrl) {
+    try {
+      const pw = await crawlCareerPageWithPlaywright(knownUrl, name);
+      const jsHints = extractAtsFromHtml(pw.html);
+      for (const h of jsHints.slice(0, 3)) {
+        const v = await validateHint(h);
+        if (v) return v;
+      }
+      if (pw.jobs.length > 0) {
+        return { atsType: 'custom_url', identifier: knownUrl, url: knownUrl, jobCount: pw.jobs.length };
+      }
+    } catch {
+      // still register known career page as custom_url so it's tracked automatically
+    }
+    return { atsType: 'custom_url', identifier: knownUrl, url: knownUrl, jobCount: 0 };
+  }
+
   return null;
 }

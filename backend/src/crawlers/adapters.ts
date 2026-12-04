@@ -75,9 +75,7 @@ export async function crawlWithAutoRepair(ctx: AdapterContext): Promise<CrawlWit
 
     const resolved = await resolveAtsForCompany(ctx.source.name, ctx.source.identifier);
     if (!resolved) {
-      throw new Error(
-        `לא נמצא לוח משרות ציבורי (${msg}). נבדקו מערכות הגיוס הנפוצות ועמוד הקריירה באתר החברה — כנראה מערכת גיוס פנימית.`,
-      );
+      throw new Error(`לא נמצא לוח משרות או אתר קריירה נגיש (${msg}).`);
     }
 
     const repairedSource: CompanySource = {

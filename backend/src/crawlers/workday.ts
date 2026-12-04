@@ -71,30 +71,68 @@ export function parseWorkdayPostings(
   return jobs;
 }
 
+let workdayQueue: Promise<unknown> = Promise.resolve();
+
+function runWorkdaySequentially<T>(fn: () => Promise<T>): Promise<T> {
+  const next = workdayQueue.then(async () => {
+    await new Promise((r) => setTimeout(r, 1500));
+    return fn();
+  });
+  workdayQueue = next.catch(() => undefined);
+  return next;
+}
+
 export async function crawlWorkday(ctx: AdapterContext): Promise<{ total: number; jobs: RawJob[] }> {
   const parsed = parseWorkdayIdentifier(ctx.source.identifier);
   if (!parsed) throw new Error('מזהה Workday לא תקין (פורמט נדרש: host|tenant|site)');
   const { host, tenant, site } = parsed;
   const endpoint = `https://${host}/wday/cxs/${tenant}/${site}/jobs`;
+  const referer = `https://${host}/en-US/${site}`;
 
-  const all: WorkdayPosting[] = [];
-  let total = 0;
-  for (let offset = 0; offset < 60; offset += 20) {
-    const res = await fetchWithTimeout(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({ appliedFacets: {}, limit: 20, offset, searchText: 'Israel' }),
-    });
-    if (!res.ok) throw new Error(`Workday HTTP ${res.status}`);
-    const json = (await res.json()) as { total?: number; jobPostings?: WorkdayPosting[] };
-    const page = json.jobPostings || [];
-    if (offset === 0) total = json.total ?? page.length;
-    all.push(...page);
-    if (page.length < 20) break;
-  }
+  return runWorkdaySequentially(async () => {
+    const all: WorkdayPosting[] = [];
+    let total = 0;
+    let cookieHeader = '';
 
-  return {
-    total,
-    jobs: parseWorkdayPostings(all, ctx.source.name, host, site, ctx.freshnessHours, ctx.includeRemoteGlobal),
-  };
+    for (let offset = 0; offset < 40; offset += 20) {
+      const doPost = () =>
+        fetchWithTimeout(endpoint, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+            Origin: `https://${host}`,
+            Referer: referer,
+            ...(cookieHeader ? { Cookie: cookieHeader } : {}),
+          },
+          body: JSON.stringify({ appliedFacets: {}, limit: 20, offset, searchText: 'Israel' }),
+        });
+
+      let res = await doPost();
+      if (res.status === 429 || res.status === 403) {
+        // Warm up session cookie from Workday site and retry once politely
+        try {
+          const warm = await fetchWithTimeout(referer, { headers: { Accept: 'text/html' } }, 8000);
+          const rawCookie = warm.headers.get('set-cookie');
+          if (rawCookie) cookieHeader = rawCookie.split(';')[0];
+        } catch {
+          // ignore warmup error
+        }
+        await new Promise((r) => setTimeout(r, 2200));
+        res = await doPost();
+      }
+
+      if (!res.ok) throw new Error(`Workday HTTP ${res.status}`);
+      const json = (await res.json()) as { total?: number; jobPostings?: WorkdayPosting[] };
+      const page = json.jobPostings || [];
+      if (offset === 0) total = json.total ?? page.length;
+      all.push(...page);
+      if (page.length < 20) break;
+    }
+
+    return {
+      total,
+      jobs: parseWorkdayPostings(all, ctx.source.name, host, site, ctx.freshnessHours, ctx.includeRemoteGlobal),
+    };
+  });
 }
