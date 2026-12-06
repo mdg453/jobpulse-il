@@ -75,7 +75,7 @@ export function SourcesAndCrawler({
         <h1 style={{ margin: 0, fontSize: '1.5rem' }}>מקורות סריקה (חברות הייטק, ATS ולוחות)</h1>
         <button type="button" className="btn btn-primary" onClick={onTriggerCrawl} disabled={crawlerRunning}>
           <Radar size={16} />
-          {crawlerRunning ? 'סורק כעת...' : 'הרץ סריקה מלאה כעת'}
+          {crawlerRunning ? 'מתבצעת סריקה...' : 'הרץ סריקה מלאה כעת'}
         </button>
       </div>
 

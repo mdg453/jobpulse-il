@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { api, useEventStream } from './api/client';
+import { api, getCurrentModeSync, useEventStream } from './api/client';
 import { ApplicationsTracker } from './components/ApplicationsTracker';
 import { JobDetailModal } from './components/JobDetailModal';
 import { JobFeed } from './components/JobFeed';
@@ -112,17 +112,48 @@ export function App() {
 
   const sseConnected = useEventStream(handleSseEvent, sseRefreshKey);
 
+  useEffect(() => {
+    if (!crawlerRunning || getCurrentModeSync() !== 'backend') return;
+    const timer = window.setInterval(async () => {
+      try {
+        const h = await api.health();
+        if (!h.crawlerRunning) {
+          setCrawlerRunning(false);
+          setCrawlProgressText('');
+          void loadAll();
+        }
+      } catch {
+        // ignore transient polling error
+      }
+    }, 4000);
+    return () => window.clearInterval(timer);
+  }, [crawlerRunning, loadAll]);
+
   async function handleTriggerCrawl() {
+    setConnectionError(null);
     setCrawlerRunning(true);
-    setCrawlProgressText('מעדכן ומדרג משרות...');
+    setCrawlProgressText('מתבצעת סריקה כעת...');
+    const isServerless = getCurrentModeSync() === 'serverless';
     try {
       await api.runCrawl();
-      await loadAll();
+      if (isServerless) {
+        await loadAll();
+      }
     } catch (err) {
-      setConnectionError(err instanceof Error ? err.message : 'שגיאה בהפעלת הסורק');
-    } finally {
+      const msg = err instanceof Error ? err.message : 'שגיאה בהפעלת הסורק';
+      if (msg.includes('כבר פעילה') || msg.includes('כבר רצה')) {
+        setCrawlerRunning(true);
+        setCrawlProgressText('מתבצעת סריקה כעת ברקע...');
+        return;
+      }
+      setConnectionError(msg);
       setCrawlerRunning(false);
       setCrawlProgressText('');
+    } finally {
+      if (isServerless) {
+        setCrawlerRunning(false);
+        setCrawlProgressText('');
+      }
     }
   }
 
@@ -200,6 +231,28 @@ export function App() {
       onTriggerCrawl={handleTriggerCrawl}
       hasProfile={Boolean(profile)}
     >
+      {crawlerRunning && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="card"
+          style={{
+            marginBottom: '1rem',
+            borderColor: 'var(--brand)',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '0.75rem',
+            flexWrap: 'wrap',
+          }}
+        >
+          <span className="pulse-dot" aria-hidden="true" />
+          <strong>מתבצעת סריקה כעת...</strong>
+          {crawlProgressText && crawlProgressText !== 'מתבצעת סריקה כעת...' && (
+            <span className="hint">{crawlProgressText}</span>
+          )}
+        </div>
+      )}
+
       {rescoreNotice && (
         <div
           role="status"

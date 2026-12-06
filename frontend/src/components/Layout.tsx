@@ -106,7 +106,7 @@ export function Layout({
             <span className="live-pulse" role="status" aria-live="polite">
               <span className="pulse-dot" aria-hidden="true" />
               {crawlerRunning
-                ? crawlProgressText || 'סורק כעת משרות חיות...'
+                ? crawlProgressText || 'מתבצעת סריקה כעת...'
                 : getCurrentModeSync() === 'serverless'
                   ? 'GitHub Actions פעיל • סריקה כל שעה'
                   : `סורק אוטומטי פעיל • כל ${intervalMinutes} דק'`}
@@ -121,7 +121,7 @@ export function Layout({
               disabled={crawlerRunning}
             >
               <Radar size={16} />
-              {crawlerRunning ? 'סורק ברקע...' : hasProfile ? 'סרוק עכשיו (24 שעות)' : 'סרוק משרות לדוגמה'}
+              {crawlerRunning ? 'מתבצעת סריקה...' : hasProfile ? 'סרוק עכשיו (24 שעות)' : 'סרוק משרות לדוגמה'}
             </button>
           </div>
         </header>
