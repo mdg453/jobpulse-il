@@ -57,6 +57,7 @@ export async function crawlCareerPageWithPlaywright(
           lowerText === 'join us' ||
           lowerText === 'open positions' ||
           lowerText === 'learn more' ||
+          lowerText === 'apply' ||
           lowerText === 'apply now' ||
           lowerText === 'see all jobs' ||
           lowerText.includes('privacy') ||

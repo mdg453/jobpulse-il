@@ -52,7 +52,24 @@ const PREFILTER_STOP_WORDS = new Set([
   'office', 'microsoft', 'level', 'entry', 'specialist', 'junior', 'senior',
 ]);
 
-const GENERIC_CTA_TITLES = new Set(['apply now', 'learn more', 'read more', 'see all jobs', 'view all']);
+const GENERIC_CTA_TITLES = new Set([
+  'apply',
+  'apply now',
+  'learn more',
+  'read more',
+  'see all jobs',
+  'view all',
+  'croatian',
+  'english',
+  'hebrew',
+  'french',
+  'german',
+  'spanish',
+  'italian',
+  'portuguese',
+  'russian',
+  'arabic',
+]);
 
 function shortenSearchPhrase(raw: string): string {
   const firstClause = raw.split(/[/|\-–—,;(]/)[0]?.trim() || raw.trim();
@@ -117,7 +134,7 @@ export function deriveSearchKeywords(profile: CandidateProfile | null): string[]
 
 export function preFilterByProfile(raw: RawJob, profile: CandidateProfile | null): boolean {
   if (GENERIC_CTA_TITLES.has(raw.title.toLowerCase().trim())) return false;
-  if (isExplicitlyForeignJob(`${raw.title} ${raw.location}`)) return false;
+  if (isExplicitlyForeignJob(raw.title) || isExplicitlyForeignJob(raw.location)) return false;
   if (isExplicitlyStaleCardText(raw.title, 2)) return false;
   if (!profile) return true;
 

@@ -132,16 +132,47 @@ async function crawlDrushimWithPlaywright(kw: string, freshnessHours: number): P
     const cards = await page.evaluate(() => {
       const anchors = Array.from(document.querySelectorAll('a[href*="/job/"]'));
       const seen = new Set<string>();
-      const out: Array<{ href: string; title: string; cardText: string }> = [];
+      const out: Array<{ href: string; title: string; company: string; location: string; cardText: string }> = [];
+      const ctaNoise = new Set(['פרטי המשרה', 'הגשת מועמדות', 'שלח/י באתר החברה', 'שיתוף', 'עוד']);
+
       for (const a of anchors) {
         const href = (a as HTMLAnchorElement).href || '';
         if (!href || seen.has(href)) continue;
         seen.add(href);
-        const title = (a.textContent || '').replace(/\s+/g, ' ').trim();
+
         const container = a.closest('.job-item, .job-item-main, article, .v-card, li') || a.parentElement;
+        const headingEl = container?.querySelector(
+          'h1, h2, h3, h4, .job-title, .job-url, [class*="job-title"], .display-22, .display-18',
+        );
+        const companyEl = container?.querySelector(
+          '[class*="company"], .employer-name, a[href*="/company/"], .display-16',
+        );
+        const locationEl = container?.querySelector('[class*="location"], [class*="area"]');
+
+        const linkText = (a.textContent || '').replace(/\s+/g, ' ').trim();
+        let title = (headingEl?.textContent || '').replace(/\s+/g, ' ').trim();
+        if (!title && linkText && !ctaNoise.has(linkText)) {
+          title = linkText;
+        }
+
+        const innerLines = ((container as HTMLElement | null)?.innerText || '')
+          .split('\n')
+          .map((l) => l.replace(/\s+/g, ' ').trim())
+          .filter((l) => l.length > 1 && !ctaNoise.has(l));
+
+        if (!title) {
+          title = innerLines.find((l) => l.length >= 4 && !/^לפני\s/.test(l)) || linkText;
+        }
+
+        const company =
+          (companyEl?.textContent || '').replace(/\s+/g, ' ').trim() ||
+          innerLines.find((l) => l !== title && l.length >= 2 && l.length <= 50 && !/^לפני\s/.test(l)) ||
+          'מעסיק בדרושים';
+        const location = (locationEl?.textContent || '').replace(/\s+/g, ' ').trim() || 'ישראל';
         const cardText = (container?.textContent || title).replace(/\s+/g, ' ').trim();
-        if (title.length >= 3) {
-          out.push({ href, title, cardText });
+
+        if (title.length >= 3 && !ctaNoise.has(title)) {
+          out.push({ href, title, company, location, cardText });
         }
       }
       return out.slice(0, 45);
@@ -156,10 +187,10 @@ async function crawlDrushimWithPlaywright(kw: string, freshnessHours: number): P
         externalId: idMatch?.[1] || c.href,
         source: 'Drushim.co.il',
         atsType: 'drushim',
-        company: 'מעסיק בדרושים',
+        company: c.company || 'מעסיק בדרושים',
         title: c.title,
-        location: 'ישראל',
-        workModel: inferWorkModel('ישראל', c.cardText),
+        location: c.location || 'ישראל',
+        workModel: inferWorkModel(c.location || 'ישראל', c.cardText),
         publishedAt: parsedDate?.iso || new Date().toISOString(),
         isExactTimestamp: parsedDate?.isExact ?? false,
         url: c.href,
@@ -175,45 +206,71 @@ async function crawlDrushimWithPlaywright(kw: string, freshnessHours: number): P
 }
 
 export async function crawlDrushim(ctx: AdapterContext): Promise<{ total: number; jobs: RawJob[] }> {
-  const heKw = ctx.searchKeywords.find((k) => /[\u0590-\u05FF]/.test(k));
-  const kw = (heKw || ctx.searchKeywords[0] || '').trim();
-  const enc = encodeURIComponent(kw);
-  // Drushim changed its URL scheme over time — try known formats until one answers 200
-  const candidates = [
-    kw ? `https://www.drushim.co.il/jobs/search/${enc}/` : '',
-    kw ? `https://www.drushim.co.il/jobs/?searchterm=${enc}` : '',
-    kw ? `https://www.drushim.co.il/jobs/search/?q=${enc}` : '',
-    'https://www.drushim.co.il/jobs/cat6/',
-    'https://www.drushim.co.il/jobs/',
-    'https://www.drushim.co.il/',
-  ].filter(Boolean);
+  const heKeywords = ctx.searchKeywords.filter((k) => /[\u0590-\u05FF]/.test(k)).slice(0, 2);
+  const queries = heKeywords.length > 0 ? heKeywords : [ctx.searchKeywords[0] || ''].filter(Boolean);
+  if (queries.length === 0) queries.push('');
 
+  const allJobs: RawJob[] = [];
+  const seenUrls = new Set<string>();
+  let totalCount = 0;
   let lastStatus = 0;
-  for (const url of candidates) {
-    try {
-      const res = await fetchWithTimeout(url);
-      lastStatus = res.status;
-      if (!res.ok) continue;
-      const html = await res.text();
-      const parsed = parseDrushimHtml(html, ctx.freshnessHours);
-      if (parsed.total > 0) {
-        return parsed;
+
+  for (const kwRaw of queries) {
+    const kw = kwRaw.trim();
+    const enc = encodeURIComponent(kw);
+    const candidates = [
+      kw ? `https://www.drushim.co.il/jobs/search/${enc}/` : '',
+      kw ? `https://www.drushim.co.il/jobs/?searchterm=${enc}` : '',
+      kw ? `https://www.drushim.co.il/jobs/search/?q=${enc}` : '',
+      'https://www.drushim.co.il/jobs/cat6/',
+      'https://www.drushim.co.il/jobs/',
+      'https://www.drushim.co.il/',
+    ].filter(Boolean);
+
+    let gotStatic = false;
+    for (const url of candidates) {
+      try {
+        const res = await fetchWithTimeout(url);
+        lastStatus = res.status;
+        if (!res.ok) continue;
+        const html = await res.text();
+        const parsed = parseDrushimHtml(html, ctx.freshnessHours);
+        if (parsed.total > 0) {
+          totalCount += parsed.total;
+          for (const j of parsed.jobs) {
+            if (!seenUrls.has(j.url)) {
+              seenUrls.add(j.url);
+              allJobs.push(j);
+            }
+          }
+          gotStatic = true;
+          break;
+        }
+      } catch {
+        // try next format
       }
-    } catch {
-      // try next format
+    }
+
+    if (!gotStatic) {
+      try {
+        const pw = await crawlDrushimWithPlaywright(kw, ctx.freshnessHours);
+        totalCount += pw.total;
+        for (const j of pw.jobs) {
+          if (!seenUrls.has(j.url)) {
+            seenUrls.add(j.url);
+            allJobs.push(j);
+          }
+        }
+      } catch (err) {
+        if (err instanceof Error && err.message.includes('אימות אנושי') && allJobs.length === 0) {
+          throw err;
+        }
+      }
     }
   }
 
-  // Fallback to Playwright Chromium for SPA-rendered Drushim pages
-  try {
-    const pw = await crawlDrushimWithPlaywright(kw, ctx.freshnessHours);
-    if (pw.total > 0 || pw.jobs.length > 0) {
-      return pw;
-    }
-  } catch (err) {
-    if (err instanceof Error && err.message.includes('אימות אנושי')) {
-      throw err;
-    }
+  if (totalCount > 0 || allJobs.length > 0) {
+    return { total: totalCount, jobs: allJobs };
   }
 
   throw new Error(
@@ -359,6 +416,7 @@ export async function crawlCustomCareerUrl(ctx: AdapterContext): Promise<{ total
           lowerText === 'join us' ||
           lowerText === 'open positions' ||
           lowerText === 'learn more' ||
+          lowerText === 'apply' ||
           lowerText === 'apply now' ||
           lowerText === 'read more' ||
           lowerText === 'see all jobs' ||

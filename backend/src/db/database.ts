@@ -150,7 +150,7 @@ export function initDatabase(customPath?: string): DatabaseSync {
         OR LOWER(title) LIKE '%days ago%'
       )
     )
-    OR LOWER(TRIM(title)) IN ('apply now', 'learn more', 'read more');
+    OR LOWER(TRIM(title)) IN ('apply', 'apply now', 'learn more', 'read more', 'croatian');
   `);
 
   if (!customPath) {

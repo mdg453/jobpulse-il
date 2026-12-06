@@ -53,7 +53,7 @@ export function JobFeed({
 }: JobFeedProps) {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [decisionTab, setDecisionTab] = useState<UserDecision | 'all'>('pending');
-  const [minScore, setMinScore] = useState(0);
+  const [minScore, setMinScore] = useState(40);
   const [searchQuery, setSearchQuery] = useState('');
   const [atsFilter, setAtsFilter] = useState('all');
 

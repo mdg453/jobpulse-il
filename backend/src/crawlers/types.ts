@@ -112,9 +112,10 @@ export function matchesIsraelOrRemote(location: string, description: string, inc
 const FOREIGN_LOCATIONS = [
   'india', 'hyderabad', 'bangalore', 'bengaluru', 'telangana', 'pune', 'chennai', 'noida', 'gurgaon',
   'united states', 'usa', 'california', 'seattle', 'redmond', 'new york', 'texas', 'austin', 'san francisco',
-  'united kingdom', 'london', 'dublin', 'ireland', 'germany', 'berlin', 'munich', 'poland', 'warsaw',
+  'east coast', 'west coast', 'us remote',
+  'united kingdom', 'uk remote', 'london', 'dublin', 'ireland', 'germany', 'berlin', 'munich', 'poland', 'warsaw',
   'canada', 'toronto', 'vancouver', 'singapore', 'china', 'beijing', 'shanghai', 'tokyo', 'japan', 'australia',
-  'sydney', 'brazil', 'mexico', 'france', 'paris', 'spain', 'madrid', 'netherlands', 'amsterdam', 'romania',
+  'sydney', 'brazil', 'mexico', 'france', 'paris', 'spain', 'madrid', 'netherlands', 'amsterdam', 'romania', 'europe',
 ];
 
 /** Returns true if text explicitly mentions a foreign country/city without mentioning Israel. */

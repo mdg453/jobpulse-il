@@ -524,5 +524,30 @@ describe('CV Replacement Reset & Bilingual Non-Tech Search', () => {
       title: 'Apply now',
     };
     assert.equal(preFilterByProfile(ctaNoiseJob, roniProfile), false);
+
+    const shortCtaNoise = {
+      ...englishHrJob,
+      externalId: 'noise-2',
+      atsType: 'custom_url' as const,
+      title: 'Apply',
+    };
+    assert.equal(preFilterByProfile(shortCtaNoise, roniProfile), false);
+
+    const languageTagNoise = {
+      ...englishHrJob,
+      externalId: 'noise-3',
+      atsType: 'custom_url' as const,
+      title: 'Croatian',
+    };
+    assert.equal(preFilterByProfile(languageTagNoise, roniProfile), false);
+
+    const foreignTitleWithIsraelLocation = {
+      ...englishHrJob,
+      externalId: 'foreign-1',
+      atsType: 'custom_url' as const,
+      title: 'Talent Acquisition Partner - UK remote London (Remote)',
+      location: 'Israel',
+    };
+    assert.equal(preFilterByProfile(foreignTitleWithIsraelLocation, roniProfile), false);
   });
 });
