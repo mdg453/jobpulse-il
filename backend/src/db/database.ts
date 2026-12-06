@@ -92,6 +92,7 @@ export function initDatabase(customPath?: string): DatabaseSync {
       description TEXT NOT NULL,
       match_score INTEGER NOT NULL DEFAULT 0,
       is_relevant INTEGER NOT NULL DEFAULT 0,
+      ai_scored INTEGER NOT NULL DEFAULT 0,
       hebrew_summary TEXT NOT NULL DEFAULT '',
       why_it_fits_json TEXT NOT NULL DEFAULT '[]',
       gaps_json TEXT NOT NULL DEFAULT '[]',
@@ -104,6 +105,22 @@ export function initDatabase(customPath?: string): DatabaseSync {
 
     CREATE INDEX IF NOT EXISTS idx_jobs_published ON jobs(published_at DESC);
     CREATE INDEX IF NOT EXISTS idx_jobs_decision ON jobs(user_decision);
+  `);
+
+  // Safe migration for existing DBs: add ai_scored column and backfill already AI-analyzed jobs
+  const jobCols = db.prepare('PRAGMA table_info(jobs)').all() as Array<{ name?: string }>;
+  if (!jobCols.some((c) => c.name === 'ai_scored')) {
+    db.exec('ALTER TABLE jobs ADD COLUMN ai_scored INTEGER NOT NULL DEFAULT 0;');
+    db.exec(`
+      UPDATE jobs
+      SET ai_scored = 1
+      WHERE hebrew_summary != ''
+        AND hebrew_summary NOT LIKE '%ניתוח בסיסי%'
+        AND hebrew_summary NOT LIKE '%תקציר בסיסי%';
+    `);
+  }
+
+  db.exec(`
 
     CREATE TABLE IF NOT EXISTS application_packs (
       id TEXT PRIMARY KEY,
@@ -490,7 +507,71 @@ function mapJobRow(r: Record<string, unknown>): JobPosting {
     applicationLog: r.application_log != null ? String(r.application_log) : undefined,
     updatedAt: String(r.updated_at),
     hasPack: Boolean(r.pack_id),
+    aiScored: Number(r.ai_scored || 0) === 1,
   };
+}
+
+const ANONYMOUS_COMPANY_NAMES = new Set([
+  'חסוי',
+  '- חסוי -',
+  'מעסיק בדרושים',
+  'מעסיק ב-alljobs',
+  'מעסיק ב-jobmaster',
+  'מעסיק ב-jobnet',
+  'מעסיק בשירות התעסוקה',
+  'ארגון חברתי / ציבורי (שתיל)',
+  'עמותה / ארגון בשתיל',
+]);
+
+export function normalizeCompanyTitleKey(company: string, title: string): string | null {
+  const cleanCompany = company.toLowerCase().trim();
+  if (!cleanCompany || ANONYMOUS_COMPANY_NAMES.has(cleanCompany)) return null;
+  const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9\u0590-\u05FF]+/g, ' ').trim();
+  const c = norm(company);
+  const t = norm(title);
+  if (!c || !t) return null;
+  return `${c}|${t}`;
+}
+
+export interface ExistingJobFingerprints {
+  dedupKeys: Set<string>;
+  normalizedUrls: Set<string>;
+  atsExternalIds: Set<string>;
+  companyTitleKeys: Set<string>;
+}
+
+export function getExistingJobFingerprints(): ExistingJobFingerprints {
+  const db = getDb();
+  const rows = db
+    .prepare('SELECT dedup_key, ats_type, external_id, company, title, url FROM jobs')
+    .all() as Array<Record<string, unknown>>;
+
+  const dedupKeys = new Set<string>();
+  const normalizedUrls = new Set<string>();
+  const atsExternalIds = new Set<string>();
+  const companyTitleKeys = new Set<string>();
+
+  for (const r of rows) {
+    const dk = String(r.dedup_key || '');
+    if (dk) dedupKeys.add(dk);
+
+    const url = String(r.url || '')
+      .split('?')[0]
+      .replace(/\/+$/, '')
+      .toLowerCase();
+    if (url) normalizedUrls.add(url);
+
+    const ats = String(r.ats_type || '');
+    const extId = String(r.external_id || '').trim();
+    if (ats && extId && !extId.startsWith('http')) {
+      atsExternalIds.add(`${ats}|${extId.toLowerCase()}`);
+    }
+
+    const ct = normalizeCompanyTitleKey(String(r.company || ''), String(r.title || ''));
+    if (ct) companyTitleKeys.add(ct);
+  }
+
+  return { dedupKeys, normalizedUrls, atsExternalIds, companyTitleKeys };
 }
 
 export function getExistingDedupKeys(): Map<string, { id: string; firstSeenAt: string }> {
@@ -504,17 +585,7 @@ export function getExistingDedupKeys(): Map<string, { id: string; firstSeenAt: s
 }
 
 export function getExistingNormalizedUrls(): Set<string> {
-  const db = getDb();
-  const rows = db.prepare('SELECT url FROM jobs').all() as Array<{ url?: string }>;
-  const set = new Set<string>();
-  for (const r of rows) {
-    const norm = String(r.url || '')
-      .split('?')[0]
-      .replace(/\/+$/, '')
-      .toLowerCase();
-    if (norm) set.add(norm);
-  }
-  return set;
+  return getExistingJobFingerprints().normalizedUrls;
 }
 
 export function upsertJob(job: JobPosting): JobPosting {
@@ -523,9 +594,9 @@ export function upsertJob(job: JobPosting): JobPosting {
     `INSERT INTO jobs (
       id, dedup_key, external_id, source, ats_type, company, title, location, work_model,
       published_at, first_seen_at, is_exact_timestamp, url, apply_url, apply_email,
-      description, match_score, is_relevant, hebrew_summary, why_it_fits_json,
+      description, match_score, is_relevant, ai_scored, hebrew_summary, why_it_fits_json,
       gaps_json, detected_skills_json, user_decision, application_status, application_log, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(dedup_key) DO UPDATE SET
       published_at = excluded.published_at,
       url = excluded.url,
@@ -534,6 +605,7 @@ export function upsertJob(job: JobPosting): JobPosting {
       description = excluded.description,
       match_score = excluded.match_score,
       is_relevant = excluded.is_relevant,
+      ai_scored = CASE WHEN excluded.ai_scored = 1 THEN 1 ELSE jobs.ai_scored END,
       hebrew_summary = excluded.hebrew_summary,
       why_it_fits_json = excluded.why_it_fits_json,
       gaps_json = excluded.gaps_json,
@@ -559,6 +631,7 @@ export function upsertJob(job: JobPosting): JobPosting {
     job.description,
     job.matchScore,
     job.isRelevant ? 1 : 0,
+    job.aiScored ? 1 : 0,
     job.hebrewSummary,
     JSON.stringify(job.whyItFits),
     JSON.stringify(job.gapsOrWatchouts),

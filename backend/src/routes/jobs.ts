@@ -66,7 +66,8 @@ jobsRouter.patch('/:id/status', (req, res) => {
 jobsRouter.post('/rescore', async (req, res) => {
   try {
     const hours = Number(req.body?.hours || 48);
-    const result = await rescoreExistingJobs(hours);
+    const force = Boolean(req.body?.force);
+    const result = await rescoreExistingJobs(hours, force);
     res.json(result);
   } catch (err) {
     res.status(500).json({

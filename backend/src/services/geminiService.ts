@@ -692,6 +692,7 @@ export interface ScoredJobResult {
   tempId: string;
   matchScore: number;
   isRelevant: boolean;
+  aiScored: boolean;
   hebrewSummary: string;
   whyItFits: string[];
   gapsOrWatchouts: string[];
@@ -741,6 +742,7 @@ export function heuristicScoreJob(
     tempId: job.tempId,
     matchScore: score,
     isRelevant: score >= 55,
+    aiScored: false,
     hebrewSummary: `משרת ${job.title} בחברת ${job.company} (${job.location}). זוהו ${matchedSkills.length} מיומנויות תואמות מקורות החיים שלך. ${summarySuffix}.`,
     whyItFits:
       matchedSkills.length > 0
@@ -761,16 +763,19 @@ export async function scoreAndSummarizeJobsBatch(
     return jobs.map((j) => heuristicScoreJob(profile, j));
   }
 
-  const prompt = `אתה מסנן משרות עבור מועמד/ת בישראל. העריך עד כמה כל משרה רלוונטית למועמד על בסיס קורות החיים והעדפותיו המלאות (כולל שכר, אזור, מודל עבודה, חברות חסומות ותנאי סף).
+  const prompt = `אתה סוכן AI מומחה לגיוס והתאמת משרות בישראל (שלב 2: השוואה מעמיקה של קורות החיים מול תיאור המשרה).
+השווה את הניסיון, ההשכלה, המיומנויות וההעדפות מתוך קורות החיים המלאים מול כל תיאור משרה וקבע ציון התאמה אמיתי.
 
-פרופיל המועמד והעדפותיו:
+פרופיל המועמד, קורות החיים והעדפותיו:
 ${JSON.stringify({
   currentTitle: profile.currentTitle,
   yearsOfExperience: profile.yearsOfExperience,
   skills: profile.skills,
+  experience: profile.experience,
+  education: profile.education,
   summary: profile.summary,
   preferences: profile.preferences,
-  rawSnippet: profile.rawCvText.slice(0, 3000),
+  rawSnippet: profile.rawCvText.slice(0, 4500),
 })}
 
 המשרות לבדיקה:
@@ -780,7 +785,7 @@ ${JSON.stringify(
     company: j.company,
     title: j.title,
     location: j.location,
-    description: j.description.slice(0, 2200),
+    description: j.description.slice(0, 2600),
   })),
 )}
 
@@ -839,6 +844,7 @@ ${JSON.stringify(
         tempId: j.tempId,
         matchScore: score,
         isRelevant: typeof r.isRelevant === 'boolean' ? r.isRelevant : score >= 55,
+        aiScored: true,
         hebrewSummary: String(r.hebrewSummary),
         whyItFits: Array.isArray(r.whyItFits) ? r.whyItFits.map(String) : [],
         gapsOrWatchouts: Array.isArray(r.gapsOrWatchouts) ? r.gapsOrWatchouts.map(String) : [],
@@ -855,22 +861,30 @@ ${JSON.stringify(
 
 export async function rescoreExistingJobs(
   hours = 48,
-): Promise<{ rescored: number; usedGemini: boolean; error?: string }> {
+  forceAll = false,
+): Promise<{ rescored: number; skippedAlreadyScored: number; usedGemini: boolean; error?: string }> {
   const profile = getProfile();
   if (!profile) {
-    return { rescored: 0, usedGemini: false, error: 'טרם הועלו קורות חיים.' };
+    return { rescored: 0, skippedAlreadyScored: 0, usedGemini: false, error: 'טרם הועלו קורות חיים.' };
   }
-  const jobs = listJobs({ hours });
+  const allJobs = listJobs({ hours });
+  const jobs = forceAll ? allJobs : allJobs.filter((j) => !j.aiScored);
+  const skippedAlreadyScored = allJobs.length - jobs.length;
+
   if (jobs.length === 0) {
-    return { rescored: 0, usedGemini: Boolean(getEffectiveGeminiApiKey()) };
+    return {
+      rescored: 0,
+      skippedAlreadyScored,
+      usedGemini: Boolean(getEffectiveGeminiApiKey()),
+    };
   }
 
   const settings = getSettings();
   let rescored = 0;
   let lastError: string | undefined;
 
-  for (let i = 0; i < jobs.length; i += 5) {
-    const slice = jobs.slice(i, i + 5);
+  for (let i = 0; i < jobs.length; i += 8) {
+    const slice = jobs.slice(i, i + 8);
     const results = await scoreAndSummarizeJobsBatch(
       profile,
       slice.map((j, idx) => ({
@@ -890,6 +904,7 @@ export async function rescoreExistingJobs(
         workModel: s.workModel !== 'unknown' ? s.workModel : orig.workModel,
         matchScore: s.matchScore,
         isRelevant: s.isRelevant && s.matchScore >= settings.minMatchScore,
+        aiScored: s.aiScored,
         hebrewSummary: s.hebrewSummary,
         whyItFits: s.whyItFits,
         gapsOrWatchouts: s.gapsOrWatchouts,
@@ -903,6 +918,7 @@ export async function rescoreExistingJobs(
 
   return {
     rescored,
+    skippedAlreadyScored,
     usedGemini: Boolean(getEffectiveGeminiApiKey()) && !lastError,
     error: lastError,
   };

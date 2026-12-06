@@ -264,6 +264,11 @@ export async function loadSnapshotAndScore(forceRescore = false): Promise<{
 
   const storedJobs = readJson<JobPosting[]>(KEYS.jobs, []);
   const byDedup = new Map(storedJobs.map((j) => [j.dedupKey, j]));
+  const existingUrlSet = new Set(
+    storedJobs
+      .map((j) => j.url.split('?')[0].replace(/\/+$/, '').toLowerCase())
+      .filter(Boolean),
+  );
   const { profile } = getServerlessProfileBundle();
   const settings = getServerlessSettings();
   const apiKey = getServerlessGeminiKey();
@@ -278,12 +283,13 @@ export async function loadSnapshotAndScore(forceRescore = false): Promise<{
     const toScore: SnapshotPayload['jobs'] = [];
     for (const raw of snapshot.jobs) {
       const existing = byDedup.get(raw.dedupKey);
-      if (!existing || forceRescore) {
+      const normUrl = raw.url.split('?')[0].replace(/\/+$/, '').toLowerCase();
+      if ((!existing && !existingUrlSet.has(normUrl)) || forceRescore) {
         toScore.push(raw);
       }
     }
 
-    // Filter out blocked companies and pre-rank by profile keywords so Gemini scores the best 40 fresh jobs
+    // Stage 1: Filter out blocked companies & require >= 1 keyword hit when profile has keywords (before Stage 2 Gemini)
     const blocked = (profile?.preferences.blockedCompanies || []).map((b) => b.toLowerCase().trim()).filter(Boolean);
     const keywords = [
       ...(profile?.preferences.matchKeywords || []),
@@ -301,12 +307,13 @@ export async function loadSnapshotAndScore(forceRescore = false): Promise<{
     const prioritized = toScore
       .filter((j) => !blocked.some((b) => j.company.toLowerCase().includes(b)))
       .map((j) => {
-        const hay = `${j.title} ${j.description.slice(0, 800)}`.toLowerCase();
+        const hay = `${j.title} ${j.description.slice(0, 1200)}`.toLowerCase();
         const hits = keywords.filter((kw) => hay.includes(kw)).length;
         return { j, hits };
       })
+      .filter((x) => keywords.length === 0 || x.hits > 0)
       .sort((a, b) => b.hits - a.hits)
-      .slice(0, 40)
+      .slice(0, 60)
       .map((x) => x.j);
 
     for (let i = 0; i < prioritized.length; i += 8) {

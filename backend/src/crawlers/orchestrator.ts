@@ -2,11 +2,11 @@ import { v4 as uuidv4 } from 'uuid';
 import {
   createCrawlRun,
   finishCrawlRun,
-  getExistingDedupKeys,
-  getExistingNormalizedUrls,
+  getExistingJobFingerprints,
   getProfile,
   getSettings,
   listSources,
+  normalizeCompanyTitleKey,
   toggleSource,
   updateSourceCrawlStatus,
   upsertJob,
@@ -51,6 +51,10 @@ const PREFILTER_STOP_WORDS = new Set([
   'of', 'in', 'and', 'for', 'the', 'with', 'to', 'at', 'or', 'by', 'on', 'as', 'is', 'an',
   'של', 'על', 'עם', 'את', 'או', 'בענף', 'תואר', 'שני', 'ראשון', 'ברמה', 'גבוהה', 'שפה',
   'office', 'microsoft', 'level', 'entry', 'specialist', 'junior', 'senior',
+  'מנהל', 'מנהלת', 'מנהל/ת', 'ניהול', 'צוות', 'תפקיד', 'משרה', 'עבודה',
+  'רכז', 'רכזת', 'רכז/ת', 'סטודנט', 'סטודנטית', 'סטודנט/ית',
+  'דרוש', 'דרושה', 'דרוש/ה', 'דרושים', 'דרושים/ות', 'ישראל', 'תל', 'אביב',
+  'manager', 'team', 'lead', 'role', 'position', 'coordinator', 'intern', 'student', 'partner',
 ]);
 
 const GENERIC_CTA_TITLES = new Set([
@@ -133,23 +137,19 @@ export function deriveSearchKeywords(profile: CandidateProfile | null): string[]
   return [''];
 }
 
-const QUERY_SEARCHED_BOARDS = new Set(['linkedin', 'drushim', 'alljobs', 'jobmaster', 'jobnet']);
 const ISRAELI_BOARDS = new Set(['linkedin', 'drushim', 'alljobs', 'jobmaster', 'shatil', 'jobnet', 'gov_il', 'secret_tel_aviv']);
 
-export function preFilterByProfile(raw: RawJob, profile: CandidateProfile | null): boolean {
-  if (GENERIC_CTA_TITLES.has(raw.title.toLowerCase().trim())) return false;
-  if (isExplicitlyForeignJob(raw.title) || isExplicitlyForeignJob(raw.location)) return false;
-  if (isExplicitlyStaleCardText(raw.title, 2)) return false;
-  if (!profile) return true;
+const HEBREW_PREFIXES = new Set(['ב', 'ל', 'ה', 'מ', 'ו', 'ש', 'כ']);
 
-  const blocked = profile.preferences.blockedCompanies.map((c) => c.toLowerCase().trim()).filter(Boolean);
-  if (blocked.some((b) => raw.company.toLowerCase().includes(b))) return false;
-
-  // Query-searched Israeli/LinkedIn boards were already queried using the candidate's derived search keywords
-  if (QUERY_SEARCHED_BOARDS.has(raw.atsType)) {
-    return true;
+function stripHebrewPrefix(word: string): string {
+  const clean = word.trim();
+  if (/^[\u0590-\u05FF]{4,}$/.test(clean) && HEBREW_PREFIXES.has(clean[0])) {
+    return clean.slice(1);
   }
+  return clean;
+}
 
+function buildNormalizedKeywordSet(profile: CandidateProfile): string[] {
   const rawPhrases = [
     ...(profile.preferences.matchKeywords || []),
     ...(profile.preferences.searchQueriesEn || []),
@@ -159,20 +159,84 @@ export function preFilterByProfile(raw: RawJob, profile: CandidateProfile | null
     ...profile.skills.slice(0, 15),
   ];
 
-  const roleKeywords = Array.from(
-    new Set(
-      rawPhrases
-        .join(' ')
-        .toLowerCase()
-        .split(/[\s,;/|()]+/)
-        .map((w) => w.trim())
-        .filter((w) => w.length >= 2 && !PREFILTER_STOP_WORDS.has(w)),
-    ),
-  );
+  const terms = new Set<string>();
+  for (const phrase of rawPhrases) {
+    const cleanPhrase = phrase.toLowerCase().trim();
+    if (cleanPhrase.length >= 2 && !PREFILTER_STOP_WORDS.has(cleanPhrase)) {
+      terms.add(cleanPhrase);
+    }
+    for (const token of cleanPhrase.split(/[\s,;/|()]+/)) {
+      const w = token.trim();
+      if (w.length < 2 || PREFILTER_STOP_WORDS.has(w)) continue;
+      terms.add(w);
+      const stripped = stripHebrewPrefix(w);
+      if (stripped.length >= 3 && !PREFILTER_STOP_WORDS.has(stripped)) {
+        terms.add(stripped);
+      }
+    }
+  }
+  return Array.from(terms);
+}
 
-  if (roleKeywords.length === 0) return true;
-  const hay = `${raw.title} ${raw.description.slice(0, 1800)}`.toLowerCase();
-  return roleKeywords.some((kw) => hay.includes(kw));
+/**
+ * Stage 1 (Zero AI Tokens): Fast bilingual keyword pre-filter + safety noise filter across ALL sources.
+ */
+export function scoreKeywordPreFilter(
+  raw: RawJob,
+  profile: CandidateProfile | null,
+): { passed: boolean; keywordScore: number; matchedKeywords: string[] } {
+  if (GENERIC_CTA_TITLES.has(raw.title.toLowerCase().trim())) {
+    return { passed: false, keywordScore: 0, matchedKeywords: [] };
+  }
+  if (isExplicitlyForeignJob(raw.title) || isExplicitlyForeignJob(raw.location)) {
+    return { passed: false, keywordScore: 0, matchedKeywords: [] };
+  }
+  if (isExplicitlyStaleCardText(raw.title, 2)) {
+    return { passed: false, keywordScore: 0, matchedKeywords: [] };
+  }
+  if (!profile) {
+    return { passed: true, keywordScore: 1, matchedKeywords: [] };
+  }
+
+  const blocked = profile.preferences.blockedCompanies.map((c) => c.toLowerCase().trim()).filter(Boolean);
+  if (blocked.some((b) => raw.company.toLowerCase().includes(b))) {
+    return { passed: false, keywordScore: 0, matchedKeywords: [] };
+  }
+
+  const roleKeywords = buildNormalizedKeywordSet(profile);
+  if (roleKeywords.length === 0) {
+    return { passed: true, keywordScore: 1, matchedKeywords: [] };
+  }
+
+  const titleLower = raw.title.toLowerCase();
+  const bodyLower = raw.description.slice(0, 2000).toLowerCase();
+  const combinedHay = `${titleLower} ${bodyLower}`;
+  const hayTokens = combinedHay
+    .split(/[\s,;/|().:"'״׳\-–—]+/)
+    .map((t) => stripHebrewPrefix(t.trim()))
+    .filter((t) => t.length >= 2);
+
+  const matchedKeywords: string[] = [];
+  let keywordScore = ISRAELI_BOARDS.has(raw.atsType) ? 4 : 0;
+
+  for (const kw of roleKeywords) {
+    const inTitle = titleLower.includes(kw);
+    const inBody = !inTitle && (bodyLower.includes(kw) || hayTokens.some((t) => t.includes(kw)));
+    if (inTitle || inBody) {
+      matchedKeywords.push(kw);
+      keywordScore += inTitle ? 3 : 1;
+    }
+  }
+
+  return {
+    passed: matchedKeywords.length > 0,
+    keywordScore,
+    matchedKeywords,
+  };
+}
+
+export function preFilterByProfile(raw: RawJob, profile: CandidateProfile | null): boolean {
+  return scoreKeywordPreFilter(raw, profile).passed;
 }
 
 /** After a repair, disable this source if another enabled source already points to the same board. */
@@ -338,8 +402,7 @@ export async function runLiveCrawl(overrideFreshnessHours?: number): Promise<Cra
     const profile = rawProfile ? await ensureBilingualSearchTerms(rawProfile) : null;
     const enabledSources = listSources().filter((s) => s.enabled);
     const searchKeywords = deriveSearchKeywords(profile);
-    const existingMap = getExistingDedupKeys();
-    const existingUrls = getExistingNormalizedUrls();
+    const existing = getExistingJobFingerprints();
 
     let completedCount = 0;
     const tasks = enabledSources.map((source) => async () => {
@@ -392,58 +455,70 @@ export async function runLiveCrawl(overrideFreshnessHours?: number): Promise<Cra
       allFreshJobs.push(...o.jobs);
     }
 
-    // Deduplicate across sources & against existing DB
-    const dedupedNew: Array<{ raw: RawJob; dedupKey: string }> = [];
+    // Stage 1 (Zero AI Tokens): Deduplicate strictly against DB (so existing jobs NEVER re-hit AI) & filter by keywords
+    const dedupedNew: Array<{ raw: RawJob; dedupKey: string; keywordScore: number }> = [];
     const batchSeen = new Set<string>();
     const batchSeenUrls = new Set<string>();
+    const batchSeenExtIds = new Set<string>();
+    const batchSeenCompanyTitles = new Set<string>();
+    let skippedExistingCount = 0;
+    let filteredByKeywordCount = 0;
 
     for (const raw of allFreshJobs) {
       const key = normalizeDedupKey(raw.company, raw.title, raw.url);
       const normUrl = raw.url.split('?')[0].replace(/\/+$/, '').toLowerCase();
-      if (batchSeen.has(key) || existingMap.has(key)) continue;
-      if (normUrl && (batchSeenUrls.has(normUrl) || existingUrls.has(normUrl))) continue;
+      const extKey =
+        raw.externalId && !raw.externalId.startsWith('http') ? `${raw.atsType}|${raw.externalId.toLowerCase()}` : null;
+      const ctKey = normalizeCompanyTitleKey(raw.company, raw.title);
+
+      if (
+        existing.dedupKeys.has(key) ||
+        (normUrl && existing.normalizedUrls.has(normUrl)) ||
+        (extKey && existing.atsExternalIds.has(extKey)) ||
+        (ctKey && existing.companyTitleKeys.has(ctKey))
+      ) {
+        skippedExistingCount++;
+        continue;
+      }
+
+      if (
+        batchSeen.has(key) ||
+        (normUrl && batchSeenUrls.has(normUrl)) ||
+        (extKey && batchSeenExtIds.has(extKey)) ||
+        (ctKey && batchSeenCompanyTitles.has(ctKey))
+      ) {
+        continue;
+      }
+
       batchSeen.add(key);
       if (normUrl) batchSeenUrls.add(normUrl);
-      if (!preFilterByProfile(raw, profile)) continue;
-      dedupedNew.push({ raw, dedupKey: key });
+      if (extKey) batchSeenExtIds.add(extKey);
+      if (ctKey) batchSeenCompanyTitles.add(ctKey);
+
+      const stage1 = scoreKeywordPreFilter(raw, profile);
+      if (!stage1.passed) {
+        filteredByKeywordCount++;
+        continue;
+      }
+      dedupedNew.push({ raw, dedupKey: key, keywordScore: stage1.keywordScore });
     }
 
-    // Prioritize candidates by profile keyword hits & Israeli job boards before capping for Gemini scoring
-    const priorityTerms = Array.from(
-      new Set(
-        [
-          ...(profile?.preferences.matchKeywords || []),
-          ...(profile?.preferences.searchQueriesHe || []),
-          ...(profile?.preferences.searchQueriesEn || []),
-          ...(profile?.preferences.targetRoles || []),
-          profile?.currentTitle || '',
-        ]
-          .join(' ')
-          .toLowerCase()
-          .split(/[\s,;/|()]+/)
-          .filter((w) => w.length >= 2 && !PREFILTER_STOP_WORDS.has(w)),
-      ),
-    );
+    const rankedCandidates = [...dedupedNew].sort((a, b) => b.keywordScore - a.keywordScore);
 
-    const rankedCandidates = [...dedupedNew].sort((a, b) => {
-      const scoreItem = (item: { raw: RawJob }) => {
-        let s = ISRAELI_BOARDS.has(item.raw.atsType) ? 6 : 0;
-        const hay = `${item.raw.title} ${item.raw.description.slice(0, 1200)}`.toLowerCase();
-        for (const t of priorityTerms) {
-          if (hay.includes(t)) s += item.raw.title.toLowerCase().includes(t) ? 3 : 1;
-        }
-        return s;
-      };
-      return scoreItem(b) - scoreItem(a);
-    });
-
-    // Score & summarize in batches of 8 via Gemini (or deterministic fallback)
+    // Stage 2 (AI Agent Comparison & Scoring): Only unseen jobs that passed Stage 1 keyword filter
     const nowIso = new Date().toISOString();
     const candidatesToScore = rankedCandidates.slice(0, 180);
 
     for (let i = 0; i < candidatesToScore.length; i += 8) {
       if (crawlEpoch !== myEpoch) break;
       const slice = candidatesToScore.slice(i, i + 8);
+      sseBus.emit('crawl_progress', {
+        runId,
+        completed: enabledSources.length,
+        total: enabledSources.length,
+        sourceName: `שלב 2 (AI): מדרג ${Math.min(i + slice.length, candidatesToScore.length)}/${candidatesToScore.length} משרות חדשות (דולגו ${skippedExistingCount} שכבר ב-DB, סוננו ${filteredByKeywordCount} במילות מפתח)`,
+        found24h: run.within24hCount,
+      });
       const scored = profile
         ? await scoreAndSummarizeJobsBatch(
             profile,
@@ -459,6 +534,7 @@ export async function runLiveCrawl(overrideFreshnessHours?: number): Promise<Cra
             tempId: String(idx),
             matchScore: 60,
             isRelevant: true,
+            aiScored: false,
             hebrewSummary: `משרה חדשה ב-${item.raw.company}: ${item.raw.title} (${item.raw.location}). העלה קורות חיים לניתוח התאמה אישי.`,
             whyItFits: ['פורסמה ב-24 השעות האחרונות'],
             gapsOrWatchouts: ['טרם הועלו קורות חיים לדירוג מדויק'],
@@ -489,6 +565,7 @@ export async function runLiveCrawl(overrideFreshnessHours?: number): Promise<Cra
           description: item.raw.description,
           matchScore: s.matchScore,
           isRelevant: s.isRelevant && s.matchScore >= settings.minMatchScore,
+          aiScored: s.aiScored,
           hebrewSummary: s.hebrewSummary,
           whyItFits: s.whyItFits,
           gapsOrWatchouts: s.gapsOrWatchouts,

@@ -345,7 +345,7 @@ export const api = {
       updateServerlessSettings({ freshnessHours });
     }
     const dispatched = await triggerCloudCrawlDispatch().catch(() => false);
-    await loadSnapshotAndScore(true);
+    await loadSnapshotAndScore(false);
     return { started: true, dispatched };
   },
 

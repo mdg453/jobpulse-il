@@ -148,6 +148,7 @@ export interface JobPosting {
   applicationLog?: string;
   updatedAt: string;
   hasPack?: boolean;
+  aiScored?: boolean;
 }
 
 export interface ScreeningAnswer {

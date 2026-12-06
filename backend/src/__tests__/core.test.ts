@@ -10,13 +10,14 @@ import { parseGreenhouseJobs } from '../crawlers/greenhouse.js';
 import { parseDrushimHtml, parseHebrewRelativeDate } from '../crawlers/israeliBoards.js';
 import { parseLeverJobs } from '../crawlers/lever.js';
 import { parseLinkedInPublicCards } from '../crawlers/linkedinPublic.js';
-import { deriveSearchKeywords, preFilterByProfile } from '../crawlers/orchestrator.js';
+import { deriveSearchKeywords, preFilterByProfile, scoreKeywordPreFilter } from '../crawlers/orchestrator.js';
 import { isWithinFreshnessWindow, matchesIsraelOrRemote, normalizeDedupKey } from '../crawlers/types.js';
 import { parseWorkableJobs } from '../crawlers/workable.js';
 import {
   answerClarifyingQuestion,
   createCrawlRun,
   getClarifyingQuestions,
+  getExistingJobFingerprints,
   getProfile,
   getSettings,
   initDatabase,
@@ -37,6 +38,7 @@ import {
   applyQuestionAnswerToProfile,
   heuristicScoreJob,
   parseCvAndFindGaps,
+  rescoreExistingJobs,
   scoreAndSummarizeJobsBatch,
 } from '../services/geminiService.js';
 
@@ -556,5 +558,147 @@ describe('CV Replacement Reset & Bilingual Non-Tech Search', () => {
       location: 'Israel',
     };
     assert.equal(preFilterByProfile(foreignTitleWithIsraelLocation, roniProfile), false);
+  });
+
+  it('enforces Stage 1 keyword pre-filtering across Israeli boards, Hebrew prefixes, and skips AI re-scoring on already-scored DB jobs', async () => {
+    const roniProfile = saveProfile({
+      rawCvText: 'רוני לוי\nפסיכולוגיה תעסוקתית\nמיון והערכה\nראיונות עבודה',
+      cvFilename: 'roni.pdf',
+      cvLanguage: 'he',
+      fullName: 'רוני לוי',
+      email: 'roni@example.com',
+      phone: '050-0000000',
+      linkedinUrl: '',
+      githubUrl: '',
+      portfolioUrl: '',
+      currentTitle: 'מתמחה בפסיכולוגיה תעסוקתית',
+      skills: ['מיון והערכה', 'ראיונות אישיותיים'],
+      experience: [],
+      education: [],
+      preferences: {
+        targetRoles: ['פסיכולוגיה תעסוקתית'],
+        searchQueriesHe: ['פסיכולוגיה תעסוקתית', 'מיון והערכה'],
+        searchQueriesEn: ['Talent Assessment', 'HR'],
+        matchKeywords: ['פסיכולוג', 'אבחון', 'גיוס', 'הערכה', 'Talent Assessment'],
+        seniority: 'Junior',
+        workModels: ['hybrid'],
+        locations: ['תל אביב'],
+        languages: ['עברית', 'אנגלית'],
+        blockedCompanies: [],
+        preferredIndustries: [],
+        dealBreakers: [],
+      },
+      updatedAt: new Date().toISOString(),
+    });
+
+    // Unrelated dental assistant job on Drushim must fail Stage 1 (0 AI tokens)
+    const dentalDrushim = scoreKeywordPreFilter(
+      {
+        externalId: 'dental-1',
+        source: 'Drushim.co.il',
+        atsType: 'drushim',
+        company: 'מכבידנט',
+        title: 'מנהל/ת צוות סייעות מרפאת שיניים',
+        location: 'תל אביב',
+        workModel: 'onsite',
+        publishedAt: new Date().toISOString(),
+        isExactTimestamp: true,
+        url: 'https://www.drushim.co.il/job/999001/',
+        applyUrl: 'https://www.drushim.co.il/job/999001/',
+        description: 'ניהול צוות סייעות במרפאת שיניים, אחריות על יומן רופאים.',
+      },
+      roniProfile,
+    );
+    assert.equal(dentalDrushim.passed, false);
+
+    // Hebrew prefix inflection "לפסיכולוגים" matches "פסיכולוג" in Stage 1
+    const psychDrushim = scoreKeywordPreFilter(
+      {
+        externalId: 'psych-1',
+        source: 'Drushim.co.il',
+        atsType: 'drushim',
+        company: 'שב"ס',
+        title: 'לפסיכולוגים בתחום האבחון',
+        location: 'רמלה',
+        workModel: 'onsite',
+        publishedAt: new Date().toISOString(),
+        isExactTimestamp: true,
+        url: 'https://www.drushim.co.il/job/999002/',
+        applyUrl: 'https://www.drushim.co.il/job/999002/',
+        description: 'ראיונות עומק ומרכזי הערכה.',
+      },
+      roniProfile,
+    );
+    assert.equal(psychDrushim.passed, true);
+    assert.ok(psychDrushim.keywordScore > 0);
+
+    // Multi-key fingerprints & anonymous company non-collision
+    resetJobsAndHistory();
+    const nowIso = new Date().toISOString();
+    upsertJob({
+      id: 'fp-1',
+      dedupKey: normalizeDedupKey('Playtika', 'HR Specialist', 'https://example.com/jobs/123?utm=1'),
+      externalId: 'ext-123',
+      source: 'Comeet',
+      atsType: 'comeet',
+      company: 'Playtika',
+      title: 'HR Specialist',
+      location: 'Herzliya',
+      workModel: 'hybrid',
+      publishedAt: nowIso,
+      firstSeenAt: nowIso,
+      isExactTimestamp: true,
+      url: 'https://example.com/jobs/123?utm=1',
+      applyUrl: 'https://example.com/jobs/123',
+      description: 'HR',
+      matchScore: 78,
+      isRelevant: true,
+      aiScored: true,
+      hebrewSummary: 'משרת משאבי אנוש מלאה שנותחה כבר ע"י AI.',
+      whyItFits: [],
+      gapsOrWatchouts: [],
+      detectedSkills: [],
+      userDecision: 'pending',
+      applicationStatus: 'none',
+      updatedAt: nowIso,
+    });
+    upsertJob({
+      id: 'fp-anon',
+      dedupKey: normalizeDedupKey('חסוי', 'רכז/ת גיוס', 'https://www.drushim.co.il/job/8881/'),
+      externalId: '8881',
+      source: 'Drushim',
+      atsType: 'drushim',
+      company: 'חסוי',
+      title: 'רכז/ת גיוס',
+      location: 'ישראל',
+      workModel: 'onsite',
+      publishedAt: nowIso,
+      firstSeenAt: nowIso,
+      isExactTimestamp: true,
+      url: 'https://www.drushim.co.il/job/8881/',
+      applyUrl: 'https://www.drushim.co.il/job/8881/',
+      description: 'גיוס',
+      matchScore: 45,
+      isRelevant: false,
+      aiScored: false,
+      hebrewSummary: 'ניתוח בסיסי — טרם הוזן מפתח',
+      whyItFits: [],
+      gapsOrWatchouts: [],
+      detectedSkills: [],
+      userDecision: 'pending',
+      applicationStatus: 'none',
+      updatedAt: nowIso,
+    });
+
+    const fp = getExistingJobFingerprints();
+    assert.ok(fp.normalizedUrls.has('https://example.com/jobs/123'));
+    assert.ok(fp.atsExternalIds.has('comeet|ext-123'));
+    assert.ok(fp.companyTitleKeys.has('playtika|hr specialist'));
+    assert.equal(fp.companyTitleKeys.has('חסוי|רכז ת גיוס'), false);
+
+    // rescoreExistingJobs skips aiScored=true job and only processes unscored jobs
+    const rescoreRes = await rescoreExistingJobs(48, false);
+    assert.equal(rescoreRes.skippedAlreadyScored, 1);
+    assert.equal(rescoreRes.rescored, 1);
   });
 });
