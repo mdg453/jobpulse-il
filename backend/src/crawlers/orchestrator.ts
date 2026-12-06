@@ -3,6 +3,7 @@ import {
   createCrawlRun,
   finishCrawlRun,
   getExistingDedupKeys,
+  getExistingNormalizedUrls,
   getProfile,
   getSettings,
   listSources,
@@ -334,6 +335,7 @@ export async function runLiveCrawl(): Promise<CrawlRun> {
     const enabledSources = listSources().filter((s) => s.enabled);
     const searchKeywords = deriveSearchKeywords(profile);
     const existingMap = getExistingDedupKeys();
+    const existingUrls = getExistingNormalizedUrls();
 
     let completedCount = 0;
     const tasks = enabledSources.map((source) => async () => {
@@ -389,11 +391,15 @@ export async function runLiveCrawl(): Promise<CrawlRun> {
     // Deduplicate across sources & against existing DB
     const dedupedNew: Array<{ raw: RawJob; dedupKey: string }> = [];
     const batchSeen = new Set<string>();
+    const batchSeenUrls = new Set<string>();
 
     for (const raw of allFreshJobs) {
       const key = normalizeDedupKey(raw.company, raw.title, raw.url);
+      const normUrl = raw.url.split('?')[0].replace(/\/+$/, '').toLowerCase();
       if (batchSeen.has(key) || existingMap.has(key)) continue;
+      if (normUrl && (batchSeenUrls.has(normUrl) || existingUrls.has(normUrl))) continue;
       batchSeen.add(key);
+      if (normUrl) batchSeenUrls.add(normUrl);
       if (!preFilterByProfile(raw, profile)) continue;
       dedupedNew.push({ raw, dedupKey: key });
     }

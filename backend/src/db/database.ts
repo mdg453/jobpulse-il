@@ -503,6 +503,20 @@ export function getExistingDedupKeys(): Map<string, { id: string; firstSeenAt: s
   return map;
 }
 
+export function getExistingNormalizedUrls(): Set<string> {
+  const db = getDb();
+  const rows = db.prepare('SELECT url FROM jobs').all() as Array<{ url?: string }>;
+  const set = new Set<string>();
+  for (const r of rows) {
+    const norm = String(r.url || '')
+      .split('?')[0]
+      .replace(/\/+$/, '')
+      .toLowerCase();
+    if (norm) set.add(norm);
+  }
+  return set;
+}
+
 export function upsertJob(job: JobPosting): JobPosting {
   const db = getDb();
   db.prepare(

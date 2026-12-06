@@ -14,6 +14,8 @@ interface JobFeedProps {
   rescoring: boolean;
   hoursFilter: number;
   onHoursFilterChange: (hours: number) => void;
+  minScore: number;
+  onMinScoreChange: (score: number) => void;
 }
 
 function formatRelativeHebrew(iso: string, isExact: boolean): string {
@@ -50,18 +52,18 @@ export function JobFeed({
   rescoring,
   hoursFilter,
   onHoursFilterChange,
+  minScore,
+  onMinScoreChange,
 }: JobFeedProps) {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [decisionTab, setDecisionTab] = useState<UserDecision | 'all'>('pending');
-  const [minScore, setMinScore] = useState(40);
   const [searchQuery, setSearchQuery] = useState('');
   const [atsFilter, setAtsFilter] = useState('all');
 
-  const filtered = useMemo(() => {
+  const matchingWithoutScore = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return jobs.filter((j) => {
       if (decisionTab !== 'all' && j.userDecision !== decisionTab) return false;
-      if (j.matchScore < minScore) return false;
       if (atsFilter !== 'all' && j.atsType !== atsFilter) return false;
       if (q) {
         const hay = `${j.title} ${j.company} ${j.location} ${j.hebrewSummary}`.toLowerCase();
@@ -69,7 +71,18 @@ export function JobFeed({
       }
       return true;
     });
-  }, [jobs, decisionTab, minScore, atsFilter, searchQuery]);
+  }, [jobs, decisionTab, atsFilter, searchQuery]);
+
+  const filtered = useMemo(
+    () => matchingWithoutScore.filter((j) => j.matchScore >= minScore),
+    [matchingWithoutScore, minScore],
+  );
+
+  const hiddenByScoreCount = matchingWithoutScore.length - filtered.length;
+  const lowScoreCount = useMemo(
+    () => matchingWithoutScore.filter((j) => j.matchScore < 40).length,
+    [matchingWithoutScore],
+  );
 
   function toggleChecked(id: string) {
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
@@ -184,7 +197,7 @@ export function JobFeed({
                 max={90}
                 step={5}
                 value={minScore}
-                onChange={(e) => setMinScore(Number(e.target.value))}
+                onChange={(e) => onMinScoreChange(Number(e.target.value))}
               />
             </div>
           </form>
@@ -233,6 +246,36 @@ export function JobFeed({
             </div>
           )}
         </div>
+
+        {(hiddenByScoreCount > 0 || (minScore === 0 && lowScoreCount > 0)) && (
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: '0.6rem',
+              marginTop: '0.75rem',
+              paddingTop: '0.65rem',
+              borderTop: '1px dashed var(--border-color)',
+            }}
+          >
+            <span className="hint">
+              {hiddenByScoreCount > 0
+                ? `מוצגות ${filtered.length} משרות תואמות (${hiddenByScoreCount} משרות נוספות עם התאמה נמוכה מ-${minScore}% מוסתרות)`
+                : `מוצגות כל ${filtered.length} המשרות כולל ציוני התאמה נמוכים`}
+            </span>
+            {hiddenByScoreCount > 0 ? (
+              <button type="button" className="btn btn-sm" onClick={() => onMinScoreChange(0)}>
+                הצג את כל המשרות (0%)
+              </button>
+            ) : (
+              <button type="button" className="btn btn-sm" onClick={() => onMinScoreChange(40)}>
+                סנן ל-40%+
+              </button>
+            )}
+          </div>
+        )}
       </section>
 
       {/* Jobs List */}

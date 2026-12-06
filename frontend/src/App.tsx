@@ -29,6 +29,7 @@ export function App() {
   const [runs, setRuns] = useState<CrawlRun[]>([]);
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [hoursFilter, setHoursFilter] = useState(24);
+  const [minScore, setMinScore] = useState(40);
   const [crawlerRunning, setCrawlerRunning] = useState(false);
   const [crawlProgressText, setCrawlProgressText] = useState('');
   const [lastCrawlAt, setLastCrawlAt] = useState<string | null>(null);
@@ -212,7 +213,7 @@ export function App() {
     }
   }
 
-  const pendingJobsCount = jobs.filter((j) => j.userDecision === 'pending').length;
+  const pendingJobsCount = jobs.filter((j) => j.userDecision === 'pending' && j.matchScore >= minScore).length;
   const approvedCount = jobs.filter((j) => j.userDecision === 'approved').length;
   const unansweredCount = questions.filter((q) => !q.answer).length;
 
@@ -302,6 +303,8 @@ export function App() {
           rescoring={rescoring}
           hoursFilter={hoursFilter}
           onHoursFilterChange={setHoursFilter}
+          minScore={minScore}
+          onMinScoreChange={setMinScore}
         />
       )}
 
