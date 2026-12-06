@@ -6,10 +6,16 @@ frontend/dist
 /data
 /backend/data
 .env
+.env.local
+.env.*.local
 backend/.env
 frontend/.env
+data/
+uploads/
 .DS_Store
 *.db
 *.db-wal
 *.db-shm
+*.sqlite
+*.sqlite-*
 *.log
