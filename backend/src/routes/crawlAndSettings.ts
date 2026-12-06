@@ -18,14 +18,19 @@ import type { AtsType, UpdateSettingsPayload } from '../../../shared/types.js';
 
 export const crawlRouter = Router();
 
-crawlRouter.post('/run', async (_req, res) => {
+crawlRouter.post('/run', async (req, res) => {
   if (isCrawlRunning()) {
     res.status(409).json({ error: 'סריקה חיה כבר פעילה כרגע.' });
     return;
   }
+  const rawHours = Number(req.body?.freshnessHours);
+  const overrideHours = Number.isFinite(rawHours) && rawHours >= 1 && rawHours <= 168 ? rawHours : undefined;
+  if (overrideHours !== undefined) {
+    updateSettings({ freshnessHours: overrideHours });
+  }
   // Launch asynchronously and stream live events via SSE, also return run summary if quick or started state
-  const promise = triggerCrawlNow();
-  const waitFlag = _req.query.wait === 'true';
+  const promise = triggerCrawlNow(overrideHours);
+  const waitFlag = req.query.wait === 'true';
   if (waitFlag) {
     try {
       const run = await promise;

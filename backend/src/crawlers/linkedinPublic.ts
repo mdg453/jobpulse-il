@@ -112,14 +112,10 @@ export async function resolveLinkedInExternalApplyUrl(externalId: string): Promi
 function selectBalancedLinkedInQueries(keywords: string[]): string[] {
   const clean = Array.from(new Set(keywords.map((k) => k.trim()).filter(Boolean)));
   if (clean.length === 0) return ['Software Engineer'];
-  const he = clean.filter((k) => /[\u0590-\u05FF]/.test(k)).slice(0, 2);
-  const en = clean.filter((k) => !/[\u0590-\u05FF]/.test(k)).slice(0, 2);
-  const combined: string[] = [];
-  for (let i = 0; i < 2 && combined.length < 3; i++) {
-    if (i < en.length && combined.length < 3) combined.push(en[i]);
-    if (i < he.length && combined.length < 3) combined.push(he[i]);
-  }
-  return combined.length > 0 ? combined : clean.slice(0, 3);
+  const he = clean.find((k) => /[\u0590-\u05FF]/.test(k));
+  const en = clean.find((k) => !/[\u0590-\u05FF]/.test(k));
+  const combined = [en, he].filter((x): x is string => Boolean(x));
+  return combined.length > 0 ? combined : clean.slice(0, 2);
 }
 
 export async function crawlLinkedInPublic(ctx: AdapterContext): Promise<{ total: number; jobs: RawJob[] }> {
@@ -159,7 +155,7 @@ export async function crawlLinkedInPublic(ctx: AdapterContext): Promise<{ total:
       seenUrls.add(job.url);
       allJobs.push(job);
     }
-    await new Promise((r) => setTimeout(r, 1500));
+    await new Promise((r) => setTimeout(r, 2500));
   }
 
   // Enrich a few LinkedIn jobs with public description (slowly, to avoid HTTP 429 rate limiting)

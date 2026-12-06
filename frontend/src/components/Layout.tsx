@@ -15,6 +15,7 @@ interface LayoutProps {
   sseConnected: boolean;
   lastCrawlAt: string | null;
   intervalMinutes: number;
+  hoursFilter?: number;
   onTriggerCrawl: () => void;
   hasProfile: boolean;
   children: ReactNode;
@@ -31,10 +32,12 @@ export function Layout({
   sseConnected,
   lastCrawlAt,
   intervalMinutes,
+  hoursFilter = 24,
   onTriggerCrawl,
   hasProfile,
   children,
 }: LayoutProps) {
+  const windowLabel = hoursFilter >= 168 ? 'שבוע אחרון' : `${hoursFilter} שעות`;
   const navItems: Array<{ id: NavTab; label: string; icon: ReactNode; badge?: number }> = [
     { id: 'jobs', label: 'משרות ב-24 שעות', icon: <Briefcase size={18} />, badge: pendingJobsCount },
     { id: 'profile', label: 'קו"ח ושאלון התאמה', icon: <FileUser size={18} />, badge: unansweredCount || undefined },
@@ -121,7 +124,7 @@ export function Layout({
               disabled={crawlerRunning}
             >
               <Radar size={16} />
-              {crawlerRunning ? 'מתבצעת סריקה...' : hasProfile ? 'סרוק עכשיו (24 שעות)' : 'סרוק משרות לדוגמה'}
+              {crawlerRunning ? 'מתבצעת סריקה...' : hasProfile ? `סרוק עכשיו (${windowLabel})` : 'סרוק משרות לדוגמה'}
             </button>
           </div>
         </header>

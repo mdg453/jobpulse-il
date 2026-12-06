@@ -333,10 +333,16 @@ export const api = {
     return preparePackServerless(id);
   },
 
-  runCrawl: async () => {
+  runCrawl: async (freshnessHours?: number) => {
     const mode = await detectAppMode();
     if (mode === 'backend') {
-      return apiFetch<{ started: boolean }>('/api/crawl/run', { method: 'POST' });
+      return apiFetch<{ started: boolean }>('/api/crawl/run', {
+        method: 'POST',
+        body: freshnessHours !== undefined ? JSON.stringify({ freshnessHours }) : undefined,
+      });
+    }
+    if (freshnessHours !== undefined) {
+      updateServerlessSettings({ freshnessHours });
     }
     const dispatched = await triggerCloudCrawlDispatch().catch(() => false);
     await loadSnapshotAndScore(true);

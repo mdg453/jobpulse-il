@@ -29,6 +29,6 @@ export function restartScheduler(): void {
   intervalHandle.unref();
 }
 
-export async function triggerCrawlNow(): Promise<ReturnType<typeof runLiveCrawl>> {
-  return runLiveCrawl();
+export async function triggerCrawlNow(overrideFreshnessHours?: number): Promise<ReturnType<typeof runLiveCrawl>> {
+  return runLiveCrawl(overrideFreshnessHours);
 }

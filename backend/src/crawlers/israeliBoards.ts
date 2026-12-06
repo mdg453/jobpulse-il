@@ -29,8 +29,14 @@ export function parseHebrewRelativeDate(text: string, nowMs = Date.now()): { iso
   if (clean.includes('שעה')) {
     return { iso: new Date(nowMs - 3600 * 1000).toISOString(), isExact: true };
   }
-  if (clean.includes('אתמול')) {
+  if (clean.includes('אתמול') || clean.includes('לפני יום')) {
     return { iso: new Date(nowMs - 24 * 3600 * 1000).toISOString(), isExact: false };
+  }
+  if (clean.includes('יומיים')) {
+    return { iso: new Date(nowMs - 48 * 3600 * 1000).toISOString(), isExact: false };
+  }
+  if (clean.includes('לפני שבוע')) {
+    return { iso: new Date(nowMs - 7 * 24 * 3600 * 1000).toISOString(), isExact: false };
   }
   const dayMatch = clean.match(/לפני\s+(\d+)\s+ימ/);
   if (dayMatch) {
@@ -92,12 +98,13 @@ export function parseDrushimHtml(html: string, freshnessHours: number): { total:
   return { total: items.length, jobs };
 }
 
-async function crawlDrushimWithPlaywright(kw: string, freshnessHours: number): Promise<{ total: number; jobs: RawJob[] }> {
+async function crawlDrushimWithPlaywright(queries: string[], freshnessHours: number): Promise<{ total: number; jobs: RawJob[] }> {
   const { chromium } = await import('playwright');
   const browser = await chromium.launch({ headless: true });
-  const targetUrl = kw
-    ? `https://www.drushim.co.il/jobs/search/${encodeURIComponent(kw)}/`
-    : 'https://www.drushim.co.il/jobs/';
+  const listQueries = queries.length > 0 ? queries : [''];
+  const allJobs: RawJob[] = [];
+  const seenUrls = new Set<string>();
+  let totalCards = 0;
 
   try {
     const context = await browser.newContext({
@@ -108,105 +115,135 @@ async function crawlDrushimWithPlaywright(kw: string, freshnessHours: number): P
     });
     const page = await context.newPage();
     page.setDefaultTimeout(15000);
-    await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 22000 });
-    await page.waitForTimeout(2500);
 
-    const html = await page.content();
-    const lowerHtml = html.toLowerCase();
-    if (
-      lowerHtml.includes('cf-turnstile') ||
-      lowerHtml.includes('checking your browser') ||
-      lowerHtml.includes('verify you are human') ||
-      lowerHtml.includes('g-recaptcha') ||
-      lowerHtml.includes('access denied')
-    ) {
-      throw new Error('Drushim חסם גישה אוטומטית (אימות אנושי / הגנת בוטים) — דילוג בטוח');
-    }
+    for (const kwRaw of listQueries) {
+      const kw = kwRaw.trim();
+      const targetUrl = kw
+        ? `https://www.drushim.co.il/jobs/search/${encodeURIComponent(kw)}/`
+        : 'https://www.drushim.co.il/jobs/';
 
-    const parsedHtml = parseDrushimHtml(html, freshnessHours);
-    if (parsedHtml.jobs.length > 0) {
-      return parsedHtml;
-    }
+      try {
+        await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 22000 });
+        await page.waitForTimeout(2000);
 
-    // Generic card extraction for dynamic Drushim Vuetify/SPA markup
-    const cards = await page.evaluate(() => {
-      const anchors = Array.from(document.querySelectorAll('a[href*="/job/"]'));
-      const seen = new Set<string>();
-      const out: Array<{ href: string; title: string; company: string; location: string; cardText: string }> = [];
-      const ctaNoise = new Set(['פרטי המשרה', 'הגשת מועמדות', 'שלח/י באתר החברה', 'שיתוף', 'עוד']);
-
-      for (const a of anchors) {
-        const href = (a as HTMLAnchorElement).href || '';
-        if (!href || seen.has(href)) continue;
-        seen.add(href);
-
-        const container = a.closest('.job-item, .job-item-main, article, .v-card, li') || a.parentElement;
-        const headingEl = container?.querySelector(
-          'h1, h2, h3, h4, .job-title, .job-url, [class*="job-title"], .display-22, .display-18',
-        );
-        const companyEl = container?.querySelector(
-          '[class*="company"], .employer-name, a[href*="/company/"], .display-16',
-        );
-        const locationEl = container?.querySelector('[class*="location"], [class*="area"]');
-
-        const linkText = (a.textContent || '').replace(/\s+/g, ' ').trim();
-        let title = (headingEl?.textContent || '').replace(/\s+/g, ' ').trim();
-        if (!title && linkText && !ctaNoise.has(linkText)) {
-          title = linkText;
+        // Scroll twice to trigger lazy-loaded cards
+        for (let s = 0; s < 2; s++) {
+          await page.evaluate(() => window.scrollBy(0, 1400));
+          await page.waitForTimeout(900);
         }
 
-        const innerLines = ((container as HTMLElement | null)?.innerText || '')
-          .split('\n')
-          .map((l) => l.replace(/\s+/g, ' ').trim())
-          .filter((l) => l.length > 1 && !ctaNoise.has(l));
-
-        if (!title) {
-          title = innerLines.find((l) => l.length >= 4 && !/^לפני\s/.test(l)) || linkText;
+        const html = await page.content();
+        const lowerHtml = html.toLowerCase();
+        if (
+          lowerHtml.includes('cf-turnstile') ||
+          lowerHtml.includes('checking your browser') ||
+          lowerHtml.includes('verify you are human') ||
+          lowerHtml.includes('g-recaptcha') ||
+          lowerHtml.includes('access denied')
+        ) {
+          if (allJobs.length > 0) break;
+          throw new Error('Drushim חסם גישה אוטומטית (אימות אנושי / הגנת בוטים) — דילוג בטוח');
         }
 
-        const company =
-          (companyEl?.textContent || '').replace(/\s+/g, ' ').trim() ||
-          innerLines.find((l) => l !== title && l.length >= 2 && l.length <= 50 && !/^לפני\s/.test(l)) ||
-          'מעסיק בדרושים';
-        const location = (locationEl?.textContent || '').replace(/\s+/g, ' ').trim() || 'ישראל';
-        const cardText = (container?.textContent || title).replace(/\s+/g, ' ').trim();
+        const parsedHtml = parseDrushimHtml(html, freshnessHours);
+        if (parsedHtml.jobs.length > 0) {
+          totalCards += parsedHtml.total;
+          for (const j of parsedHtml.jobs) {
+            if (!seenUrls.has(j.url)) {
+              seenUrls.add(j.url);
+              allJobs.push(j);
+            }
+          }
+          continue;
+        }
 
-        if (title.length >= 3 && !ctaNoise.has(title)) {
-          out.push({ href, title, company, location, cardText });
+        // Generic card extraction for dynamic Drushim Vuetify/SPA markup
+        const cards = await page.evaluate(() => {
+          const anchors = Array.from(document.querySelectorAll('a[href*="/job/"]'));
+          const seen = new Set<string>();
+          const out: Array<{ href: string; title: string; company: string; location: string; cardText: string }> = [];
+          const ctaNoise = new Set(['פרטי המשרה', 'הגשת מועמדות', 'שלח/י באתר החברה', 'שיתוף', 'עוד']);
+
+          for (const a of anchors) {
+            const href = (a as HTMLAnchorElement).href || '';
+            if (!href || seen.has(href)) continue;
+            seen.add(href);
+
+            const container = a.closest('.job-item, .job-item-main, article, .v-card, li') || a.parentElement;
+            const headingEl = container?.querySelector(
+              'h1, h2, h3, h4, .job-title, .job-url, [class*="job-title"], .display-22, .display-18',
+            );
+            const companyEl = container?.querySelector(
+              '[class*="company"], .employer-name, a[href*="/company/"], .display-16',
+            );
+            const locationEl = container?.querySelector('[class*="location"], [class*="area"]');
+
+            const linkText = (a.textContent || '').replace(/\s+/g, ' ').trim();
+            let title = (headingEl?.textContent || '').replace(/\s+/g, ' ').trim();
+            if (!title && linkText && !ctaNoise.has(linkText)) {
+              title = linkText;
+            }
+
+            const innerLines = ((container as HTMLElement | null)?.innerText || '')
+              .split('\n')
+              .map((l) => l.replace(/\s+/g, ' ').trim())
+              .filter((l) => l.length > 1 && !ctaNoise.has(l));
+
+            if (!title) {
+              title = innerLines.find((l) => l.length >= 4 && !/^לפני\s/.test(l)) || linkText;
+            }
+
+            const company =
+              (companyEl?.textContent || '').replace(/\s+/g, ' ').trim() ||
+              innerLines.find((l) => l !== title && l.length >= 2 && l.length <= 50 && !/^לפני\s/.test(l)) ||
+              'מעסיק בדרושים';
+            const location = (locationEl?.textContent || '').replace(/\s+/g, ' ').trim() || 'ישראל';
+            const cardText = (container?.textContent || title).replace(/\s+/g, ' ').trim();
+
+            if (title.length >= 3 && !ctaNoise.has(title)) {
+              out.push({ href, title, company, location, cardText });
+            }
+          }
+          return out.slice(0, 60);
+        });
+
+        totalCards += cards.length;
+        for (const c of cards) {
+          if (seenUrls.has(c.href)) continue;
+          const parsedDate = parseHebrewRelativeDate(c.cardText);
+          if (parsedDate && !isWithinFreshnessWindow(parsedDate.iso, freshnessHours)) continue;
+          seenUrls.add(c.href);
+          const idMatch = c.href.match(/\/job\/(\d+)/);
+          allJobs.push({
+            externalId: idMatch?.[1] || c.href,
+            source: 'Drushim.co.il',
+            atsType: 'drushim',
+            company: c.company || 'מעסיק בדרושים',
+            title: c.title,
+            location: c.location || 'ישראל',
+            workModel: inferWorkModel(c.location || 'ישראל', c.cardText),
+            publishedAt: parsedDate?.iso || new Date().toISOString(),
+            isExactTimestamp: parsedDate?.isExact ?? false,
+            url: c.href,
+            applyUrl: c.href,
+            applyEmail: extractEmailFromText(c.cardText),
+            description: c.cardText,
+          });
+        }
+      } catch (err) {
+        if (err instanceof Error && err.message.includes('אימות אנושי') && allJobs.length === 0) {
+          throw err;
         }
       }
-      return out.slice(0, 45);
-    });
-
-    const jobs: RawJob[] = [];
-    for (const c of cards) {
-      const parsedDate = parseHebrewRelativeDate(c.cardText);
-      if (parsedDate && !isWithinFreshnessWindow(parsedDate.iso, freshnessHours)) continue;
-      const idMatch = c.href.match(/\/job\/(\d+)/);
-      jobs.push({
-        externalId: idMatch?.[1] || c.href,
-        source: 'Drushim.co.il',
-        atsType: 'drushim',
-        company: c.company || 'מעסיק בדרושים',
-        title: c.title,
-        location: c.location || 'ישראל',
-        workModel: inferWorkModel(c.location || 'ישראל', c.cardText),
-        publishedAt: parsedDate?.iso || new Date().toISOString(),
-        isExactTimestamp: parsedDate?.isExact ?? false,
-        url: c.href,
-        applyUrl: c.href,
-        applyEmail: extractEmailFromText(c.cardText),
-        description: c.cardText,
-      });
     }
-    return { total: cards.length, jobs };
+    return { total: totalCards, jobs: allJobs };
   } finally {
     await browser.close().catch(() => undefined);
   }
 }
 
 export async function crawlDrushim(ctx: AdapterContext): Promise<{ total: number; jobs: RawJob[] }> {
-  const heKeywords = ctx.searchKeywords.filter((k) => /[\u0590-\u05FF]/.test(k)).slice(0, 2);
+  const heKeywords = ctx.searchKeywords.filter((k) => /[\u0590-\u05FF]/.test(k)).slice(0, 4);
   const queries = heKeywords.length > 0 ? heKeywords : [ctx.searchKeywords[0] || ''].filter(Boolean);
   if (queries.length === 0) queries.push('');
 
@@ -214,6 +251,7 @@ export async function crawlDrushim(ctx: AdapterContext): Promise<{ total: number
   const seenUrls = new Set<string>();
   let totalCount = 0;
   let lastStatus = 0;
+  const unresolvedForPlaywright: string[] = [];
 
   for (const kwRaw of queries) {
     const kw = kwRaw.trim();
@@ -252,19 +290,17 @@ export async function crawlDrushim(ctx: AdapterContext): Promise<{ total: number
     }
 
     if (!gotStatic) {
-      try {
-        const pw = await crawlDrushimWithPlaywright(kw, ctx.freshnessHours);
-        totalCount += pw.total;
-        for (const j of pw.jobs) {
-          if (!seenUrls.has(j.url)) {
-            seenUrls.add(j.url);
-            allJobs.push(j);
-          }
-        }
-      } catch (err) {
-        if (err instanceof Error && err.message.includes('אימות אנושי') && allJobs.length === 0) {
-          throw err;
-        }
+      unresolvedForPlaywright.push(kw);
+    }
+  }
+
+  if (unresolvedForPlaywright.length > 0) {
+    const pw = await crawlDrushimWithPlaywright(unresolvedForPlaywright, ctx.freshnessHours);
+    totalCount += pw.total;
+    for (const j of pw.jobs) {
+      if (!seenUrls.has(j.url)) {
+        seenUrls.add(j.url);
+        allJobs.push(j);
       }
     }
   }

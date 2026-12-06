@@ -130,13 +130,13 @@ export function App() {
     return () => window.clearInterval(timer);
   }, [crawlerRunning, loadAll]);
 
-  async function handleTriggerCrawl() {
+  async function handleTriggerCrawl(overrideHours?: number) {
     setConnectionError(null);
     setCrawlerRunning(true);
     setCrawlProgressText('מתבצעת סריקה כעת...');
     const isServerless = getCurrentModeSync() === 'serverless';
     try {
-      await api.runCrawl();
+      await api.runCrawl(overrideHours ?? hoursFilter);
       if (isServerless) {
         await loadAll();
       }
@@ -229,7 +229,8 @@ export function App() {
       sseConnected={sseConnected}
       lastCrawlAt={lastCrawlAt}
       intervalMinutes={settings?.crawlIntervalMinutes || 30}
-      onTriggerCrawl={handleTriggerCrawl}
+      hoursFilter={hoursFilter}
+      onTriggerCrawl={() => void handleTriggerCrawl()}
       hasProfile={Boolean(profile)}
     >
       {crawlerRunning && (
@@ -302,7 +303,10 @@ export function App() {
           onRescoreAll={() => void handleRescoreAll()}
           rescoring={rescoring}
           hoursFilter={hoursFilter}
-          onHoursFilterChange={setHoursFilter}
+          onHoursFilterChange={(h) => {
+            setHoursFilter(h);
+            void api.updateSettings({ freshnessHours: h }).catch(() => undefined);
+          }}
           minScore={minScore}
           onMinScoreChange={setMinScore}
         />

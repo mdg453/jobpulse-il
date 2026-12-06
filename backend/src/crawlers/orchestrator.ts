@@ -307,7 +307,7 @@ export async function resolveBrokenSources(): Promise<
   return results;
 }
 
-export async function runLiveCrawl(): Promise<CrawlRun> {
+export async function runLiveCrawl(overrideFreshnessHours?: number): Promise<CrawlRun> {
   if (activeCrawl) {
     throw new Error('סריקה כבר רצה כרגע ברקע');
   }
@@ -330,6 +330,7 @@ export async function runLiveCrawl(): Promise<CrawlRun> {
 
   try {
     const settings = getSettings();
+    const freshnessHours = Math.max(1, Math.min(168, overrideFreshnessHours || settings.freshnessHours || 24));
     const rawProfile = getProfile();
     const profile = rawProfile ? await ensureBilingualSearchTerms(rawProfile) : null;
     const enabledSources = listSources().filter((s) => s.enabled);
@@ -355,7 +356,7 @@ export async function runLiveCrawl(): Promise<CrawlRun> {
       }
       const ctx: AdapterContext = {
         source,
-        freshnessHours: settings.freshnessHours || 24,
+        freshnessHours,
         includeRemoteGlobal: settings.includeRemoteGlobal,
         searchKeywords,
       };
@@ -404,9 +405,38 @@ export async function runLiveCrawl(): Promise<CrawlRun> {
       dedupedNew.push({ raw, dedupKey: key });
     }
 
+    // Prioritize candidates by profile keyword hits & Israeli job boards before capping for Gemini scoring
+    const priorityTerms = Array.from(
+      new Set(
+        [
+          ...(profile?.preferences.matchKeywords || []),
+          ...(profile?.preferences.searchQueriesHe || []),
+          ...(profile?.preferences.searchQueriesEn || []),
+          ...(profile?.preferences.targetRoles || []),
+          profile?.currentTitle || '',
+        ]
+          .join(' ')
+          .toLowerCase()
+          .split(/[\s,;/|()]+/)
+          .filter((w) => w.length >= 2 && !PREFILTER_STOP_WORDS.has(w)),
+      ),
+    );
+
+    const rankedCandidates = [...dedupedNew].sort((a, b) => {
+      const scoreItem = (item: { raw: RawJob }) => {
+        let s = item.raw.atsType === 'drushim' || item.raw.atsType === 'linkedin' ? 5 : 0;
+        const hay = `${item.raw.title} ${item.raw.description.slice(0, 1200)}`.toLowerCase();
+        for (const t of priorityTerms) {
+          if (hay.includes(t)) s += item.raw.title.toLowerCase().includes(t) ? 3 : 1;
+        }
+        return s;
+      };
+      return scoreItem(b) - scoreItem(a);
+    });
+
     // Score & summarize in batches of 5 via Gemini (or deterministic fallback)
     const nowIso = new Date().toISOString();
-    const candidatesToScore = dedupedNew.slice(0, 64);
+    const candidatesToScore = rankedCandidates.slice(0, 100);
 
     for (let i = 0; i < candidatesToScore.length; i += 5) {
       if (crawlEpoch !== myEpoch) break;

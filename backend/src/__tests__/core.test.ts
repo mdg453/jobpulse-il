@@ -345,6 +345,13 @@ describe('24-Hour Freshness, Location & ATS Adapters', () => {
 
     const h3Days = parseHebrewRelativeDate('לפני 3 ימים', now)!;
     assert.equal(isWithinFreshnessWindow(h3Days.iso, 24, now), false);
+    assert.equal(isWithinFreshnessWindow(h3Days.iso, 168, now), true);
+
+    const h2Days = parseHebrewRelativeDate('לפני יומיים', now)!;
+    assert.equal(isWithinFreshnessWindow(h2Days.iso, 168, now), true);
+
+    const h5Days = parseHebrewRelativeDate('לפני 5 ימים', now)!;
+    assert.equal(isWithinFreshnessWindow(h5Days.iso, 168, now), true);
 
     const drHtml = `
       <div class="job-item">
