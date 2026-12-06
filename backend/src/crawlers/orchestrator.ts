@@ -11,7 +11,7 @@ import {
   upsertJob,
   upsertSource,
 } from '../db/database.js';
-import { scoreAndSummarizeJobsBatch } from '../services/geminiService.js';
+import { ensureBilingualSearchTerms, scoreAndSummarizeJobsBatch } from '../services/geminiService.js';
 import { sseBus } from '../services/sseBus.js';
 import type { CandidateProfile, CompanySource, CrawlRun, CrawlSourceStat, JobPosting } from '../../../shared/types.js';
 import { crawlWithAutoRepair, RESOLVABLE_ATS } from './adapters.js';
@@ -19,9 +19,18 @@ import { resolveAtsForCompany } from './atsResolver.js';
 import { isExplicitlyForeignJob, isExplicitlyStaleCardText, normalizeDedupKey, type AdapterContext, type RawJob } from './types.js';
 
 let activeCrawl = false;
+let crawlEpoch = 0;
+let restartQueued = false;
 
 export function isCrawlRunning(): boolean {
   return activeCrawl;
+}
+
+export function bumpCrawlEpochAndQueueRestart(): void {
+  crawlEpoch += 1;
+  if (activeCrawl) {
+    restartQueued = true;
+  }
 }
 
 async function runWithConcurrency<T>(tasks: Array<() => Promise<T>>, concurrency = 6): Promise<T[]> {
@@ -37,21 +46,77 @@ async function runWithConcurrency<T>(tasks: Array<() => Promise<T>>, concurrency
   return results;
 }
 
-function deriveSearchKeywords(profile: CandidateProfile | null): string[] {
-  if (!profile) return ['Software Engineer'];
-  const kws: string[] = [];
-  if (profile.preferences.targetRoles.length > 0) {
-    kws.push(...profile.preferences.targetRoles.slice(0, 2));
-  } else if (profile.currentTitle) {
-    kws.push(profile.currentTitle);
-  }
-  if (kws.length === 0 && profile.skills.length > 0) {
-    kws.push(profile.skills.slice(0, 2).join(' '));
-  }
-  return kws.length > 0 ? kws : ['Software Engineer'];
+const PREFILTER_STOP_WORDS = new Set([
+  'of', 'in', 'and', 'for', 'the', 'with', 'to', 'at', 'or', 'by', 'on', 'as', 'is', 'an',
+  'של', 'על', 'עם', 'את', 'או', 'בענף', 'תואר', 'שני', 'ראשון', 'ברמה', 'גבוהה', 'שפה',
+  'office', 'microsoft', 'level', 'entry', 'specialist', 'junior', 'senior',
+]);
+
+const GENERIC_CTA_TITLES = new Set(['apply now', 'learn more', 'read more', 'see all jobs', 'view all']);
+
+function shortenSearchPhrase(raw: string): string {
+  const firstClause = raw.split(/[/|\-–—,;(]/)[0]?.trim() || raw.trim();
+  const words = firstClause
+    .split(/\s+/)
+    .map((w) => w.trim())
+    .filter((w) => w.length >= 2 && !PREFILTER_STOP_WORDS.has(w.toLowerCase()));
+  if (words.length === 0) return '';
+  return words.slice(0, 3).join(' ');
 }
 
-function preFilterByProfile(raw: RawJob, profile: CandidateProfile | null): boolean {
+export function deriveSearchKeywords(profile: CandidateProfile | null): string[] {
+  if (!profile) return ['Software Engineer'];
+
+  const enPool: string[] = [];
+  const hePool: string[] = [];
+  const seen = new Set<string>();
+
+  const pushTerm = (term: string, forceShorten = false) => {
+    const clean = (forceShorten ? shortenSearchPhrase(term) : term).trim();
+    if (!clean || clean.length < 2) return;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    if (/[\u0590-\u05FF]/.test(clean)) hePool.push(clean);
+    else enPool.push(clean);
+  };
+
+  for (const q of profile.preferences.searchQueriesEn || []) pushTerm(q);
+  for (const q of profile.preferences.searchQueriesHe || []) pushTerm(q);
+
+  for (const role of profile.preferences.targetRoles || []) {
+    const wordCount = role.trim().split(/\s+/).length;
+    if (wordCount <= 4) pushTerm(role);
+    else pushTerm(role, true);
+  }
+
+  if (profile.currentTitle) {
+    pushTerm(profile.currentTitle, true);
+  }
+
+  for (const skill of (profile.skills || []).slice(0, 6)) {
+    if (enPool.length + hePool.length >= 6) break;
+    if (!PREFILTER_STOP_WORDS.has(skill.toLowerCase().trim())) {
+      pushTerm(skill, true);
+    }
+  }
+
+  // Interleave English and Hebrew queries so both global/LinkedIn and local Israeli boards get coverage
+  const combined: string[] = [];
+  const maxLen = Math.max(enPool.length, hePool.length);
+  for (let i = 0; i < maxLen && combined.length < 6; i++) {
+    if (i < enPool.length && combined.length < 6) combined.push(enPool[i]);
+    if (i < hePool.length && combined.length < 6) combined.push(hePool[i]);
+  }
+
+  if (combined.length > 0) return combined;
+  if (profile.currentTitle.trim()) return [profile.currentTitle.trim()];
+  if (profile.skills[0]?.trim()) return [profile.skills[0].trim()];
+  return [''];
+}
+
+export function preFilterByProfile(raw: RawJob, profile: CandidateProfile | null): boolean {
+  if (GENERIC_CTA_TITLES.has(raw.title.toLowerCase().trim())) return false;
   if (isExplicitlyForeignJob(`${raw.title} ${raw.location}`)) return false;
   if (isExplicitlyStaleCardText(raw.title, 2)) return false;
   if (!profile) return true;
@@ -59,18 +124,33 @@ function preFilterByProfile(raw: RawJob, profile: CandidateProfile | null): bool
   const blocked = profile.preferences.blockedCompanies.map((c) => c.toLowerCase().trim()).filter(Boolean);
   if (blocked.some((b) => raw.company.toLowerCase().includes(b))) return false;
 
-  const roleKeywords = [
-    ...profile.preferences.targetRoles,
+  // LinkedIn and Drushim results were already fetched using the candidate's derived search queries
+  if (raw.atsType === 'linkedin' || raw.atsType === 'drushim') {
+    return true;
+  }
+
+  const rawPhrases = [
+    ...(profile.preferences.matchKeywords || []),
+    ...(profile.preferences.searchQueriesEn || []),
+    ...(profile.preferences.searchQueriesHe || []),
+    ...(profile.preferences.targetRoles || []),
     profile.currentTitle,
-    ...profile.skills.slice(0, 12),
-  ]
-    .join(' ')
-    .toLowerCase()
-    .split(/[\s,;/|]+/)
-    .filter((w) => w.length >= 2);
+    ...profile.skills.slice(0, 15),
+  ];
+
+  const roleKeywords = Array.from(
+    new Set(
+      rawPhrases
+        .join(' ')
+        .toLowerCase()
+        .split(/[\s,;/|()]+/)
+        .map((w) => w.trim())
+        .filter((w) => w.length >= 2 && !PREFILTER_STOP_WORDS.has(w)),
+    ),
+  );
 
   if (roleKeywords.length === 0) return true;
-  const hay = `${raw.title} ${raw.description.slice(0, 1500)}`.toLowerCase();
+  const hay = `${raw.title} ${raw.description.slice(0, 1800)}`.toLowerCase();
   return roleKeywords.some((kw) => hay.includes(kw));
 }
 
@@ -215,6 +295,7 @@ export async function runLiveCrawl(): Promise<CrawlRun> {
   }
 
   activeCrawl = true;
+  const myEpoch = crawlEpoch;
   const runId = uuidv4();
   const startedAt = new Date().toISOString();
   const run: CrawlRun = {
@@ -231,13 +312,28 @@ export async function runLiveCrawl(): Promise<CrawlRun> {
 
   try {
     const settings = getSettings();
-    const profile = getProfile();
+    const rawProfile = getProfile();
+    const profile = rawProfile ? await ensureBilingualSearchTerms(rawProfile) : null;
     const enabledSources = listSources().filter((s) => s.enabled);
     const searchKeywords = deriveSearchKeywords(profile);
     const existingMap = getExistingDedupKeys();
 
     let completedCount = 0;
     const tasks = enabledSources.map((source) => async () => {
+      if (crawlEpoch !== myEpoch) {
+        return {
+          stat: {
+            sourceId: source.id,
+            name: source.name,
+            atsType: source.atsType,
+            fetched: 0,
+            within24h: 0,
+            matched: 0,
+            status: 'ok' as const,
+          },
+          jobs: [],
+        };
+      }
       const ctx: AdapterContext = {
         source,
         freshnessHours: settings.freshnessHours || 24,
@@ -246,17 +342,25 @@ export async function runLiveCrawl(): Promise<CrawlRun> {
       };
       const outcome = await crawlSingleSource(source, ctx);
       completedCount++;
-      sseBus.emit('crawl_progress', {
-        runId,
-        completed: completedCount,
-        total: enabledSources.length,
-        sourceName: source.name,
-        found24h: outcome.jobs.length,
-      });
+      if (crawlEpoch === myEpoch) {
+        sseBus.emit('crawl_progress', {
+          runId,
+          completed: completedCount,
+          total: enabledSources.length,
+          sourceName: source.name,
+          found24h: outcome.jobs.length,
+        });
+      }
       return outcome;
     });
 
     const outcomes = await runWithConcurrency(tasks, 6);
+    if (crawlEpoch !== myEpoch) {
+      run.status = 'completed';
+      run.finishedAt = new Date().toISOString();
+      return run;
+    }
+
     const allFreshJobs: RawJob[] = [];
     for (const o of outcomes) {
       run.totalFetched += o.stat.fetched;
@@ -282,6 +386,7 @@ export async function runLiveCrawl(): Promise<CrawlRun> {
     const candidatesToScore = dedupedNew.slice(0, 64);
 
     for (let i = 0; i < candidatesToScore.length; i += 5) {
+      if (crawlEpoch !== myEpoch) break;
       const slice = candidatesToScore.slice(i, i + 5);
       const scored = profile
         ? await scoreAndSummarizeJobsBatch(
@@ -304,6 +409,8 @@ export async function runLiveCrawl(): Promise<CrawlRun> {
             detectedSkills: [],
             workModel: item.raw.workModel,
           }));
+
+      if (crawlEpoch !== myEpoch) break;
 
       slice.forEach((item, idx) => {
         const s = scored[idx];
@@ -342,6 +449,12 @@ export async function runLiveCrawl(): Promise<CrawlRun> {
       });
     }
 
+    if (crawlEpoch !== myEpoch) {
+      run.status = 'completed';
+      run.finishedAt = new Date().toISOString();
+      return run;
+    }
+
     run.status = 'completed';
     run.finishedAt = new Date().toISOString();
     finishCrawlRun(run);
@@ -351,10 +464,18 @@ export async function runLiveCrawl(): Promise<CrawlRun> {
     run.status = 'failed';
     run.error = err instanceof Error ? err.message : String(err);
     run.finishedAt = new Date().toISOString();
-    finishCrawlRun(run);
-    sseBus.emit('crawl_finished', { run });
+    if (crawlEpoch === myEpoch) {
+      finishCrawlRun(run);
+      sseBus.emit('crawl_finished', { run });
+    }
     throw err;
   } finally {
     activeCrawl = false;
+    if (restartQueued) {
+      restartQueued = false;
+      void runLiveCrawl().catch((err) => {
+        console.error('[Crawler] Queued restart after CV replacement failed:', err);
+      });
+    }
   }
 }

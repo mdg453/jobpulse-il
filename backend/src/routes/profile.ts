@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { v4 as uuidv4 } from 'uuid';
 import { paths } from '../config.js';
+import { bumpCrawlEpochAndQueueRestart, isCrawlRunning } from '../crawlers/orchestrator.js';
 import {
   addChatMessage,
   answerClarifyingQuestion,
@@ -12,14 +13,18 @@ import {
   getClarifyingQuestions,
   getProfile,
   replaceClarifyingQuestions,
+  resetJobsAndHistory,
   saveProfile,
 } from '../db/database.js';
 import { extractTextFromCv } from '../services/cvParser.js';
 import {
   applyQuestionAnswerToProfile,
   continueInterviewChat,
+  ensureBilingualSearchTerms,
   parseCvAndFindGaps,
 } from '../services/geminiService.js';
+import { triggerCrawlNow } from '../services/scheduler.js';
+import { sseBus } from '../services/sseBus.js';
 import type { CandidateProfile } from '../../../shared/types.js';
 
 const upload = multer({
@@ -60,12 +65,22 @@ profileRouter.post('/upload-cv', upload.single('cv'), async (req, res) => {
     const savedQuestions = replaceClarifyingQuestions(questions);
     clearChatMessages();
 
+    bumpCrawlEpochAndQueueRestart();
+    const resetStats = resetJobsAndHistory();
+    sseBus.emit('history_reset', { reason: 'cv_replaced', ...resetStats });
+
+    if (!isCrawlRunning()) {
+      triggerCrawlNow().catch((err) => {
+        console.error('[ProfileRoute] Auto-crawl after CV replacement failed:', err);
+      });
+    }
+
     const greeting = addChatMessage({
       id: uuidv4(),
       role: 'assistant',
       content: usedFallback
-        ? `קראתי את קורות החיים שלך (${file.originalname}). הכנתי ${savedQuestions.length} שאלות השלמה למידע שחסר בקו"ח. לתובנות AI מתקדמות, הוסף מפתח Gemini API בהגדרות.`
-        : `קראתי וניתחתי את קורות החיים שלך (${file.originalname})! זיהיתי ${savedProfile.skills.length} מיומנויות מרכזיות. הכנתי לך ${savedQuestions.length} שאלות קצרות רק על דברים שלא הופיעו בקו"ח — אפשר לענות למעלה או לכתוב לי כאן בחופשיות מה חשוב לך במשרה הבאה.`,
+        ? `קראתי את קורות החיים החדשים (${file.originalname}), איפסתי את היסטוריית המשרות הקודמת והתחלתי סריקה חדשה בהתאמה מלאה. הכנתי ${savedQuestions.length} שאלות השלמה. לתובנות AI מתקדמות, הוסף מפתח Gemini API בהגדרות.`
+        : `קראתי וניתחתי את קורות החיים החדשים (${file.originalname})! זיהיתי ${savedProfile.skills.length} מיומנויות מרכזיות, איפסתי את היסטוריית המשרות וההגשות הקודמת, והפעלתי סריקה חדשה בהתאמה לקורות החיים האלו. הכנתי ${savedQuestions.length} שאלות קצרות על פרטים שחסרים בקו"ח.`,
       createdAt: new Date().toISOString(),
     });
 
@@ -74,6 +89,9 @@ profileRouter.post('/upload-cv', upload.single('cv'), async (req, res) => {
       questions: savedQuestions,
       chat: [greeting],
       usedFallback,
+      historyReset: true,
+      deletedJobs: resetStats.deletedJobs,
+      crawlStarted: true,
     });
   } catch (err) {
     res.status(400).json({
@@ -191,6 +209,45 @@ profileRouter.post('/chat', async (req, res) => {
   } catch (err) {
     res.status(500).json({
       error: err instanceof Error ? err.message : 'שגיאה בשיחה מול הסוכן',
+    });
+  }
+});
+
+profileRouter.post('/reset-history', async (_req, res) => {
+  try {
+    bumpCrawlEpochAndQueueRestart();
+    const resetStats = resetJobsAndHistory();
+    sseBus.emit('history_reset', { reason: 'manual_reset', ...resetStats });
+
+    let profile = getProfile();
+    if (profile) {
+      profile = saveProfile({
+        ...profile,
+        preferences: {
+          ...profile.preferences,
+          searchQueriesHe: undefined,
+          searchQueriesEn: undefined,
+          matchKeywords: undefined,
+        },
+      });
+      profile = await ensureBilingualSearchTerms(profile);
+    }
+
+    if (!isCrawlRunning()) {
+      triggerCrawlNow().catch((err) => {
+        console.error('[ProfileRoute] Crawl after reset-history failed:', err);
+      });
+    }
+
+    res.json({
+      ok: true,
+      ...resetStats,
+      crawlStarted: true,
+      profile,
+    });
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'שגיאה באיפוס ההיסטוריה',
     });
   }
 });

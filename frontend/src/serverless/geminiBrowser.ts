@@ -247,8 +247,21 @@ function heuristicParseCv(rawCvText: string, filename: string, language: 'he' | 
   ];
   const lower = rawCvText.toLowerCase();
   const skills = commonTech.filter((s) => lower.includes(s.toLowerCase()));
-  const firstLine =
-    rawCvText.split('\n').map((l) => l.trim()).find((l) => l.length > 2 && l.length < 60) || 'מועמד/ת';
+  const lines = rawCvText
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l.length > 2 && l.length < 70);
+  const firstLine = lines[0] || 'מועמד/ת';
+  const candidateTitleLine = lines
+    .slice(1)
+    .find(
+      (l) =>
+        !l.includes('@') &&
+        !/(?:\+972|0)[-\s]?5\d/.test(l) &&
+        !/https?:\/\//i.test(l) &&
+        l.length >= 3 &&
+        l.length <= 70,
+    );
 
   const profile: CandidateProfile = {
     rawCvText,
@@ -260,13 +273,16 @@ function heuristicParseCv(rawCvText: string, filename: string, language: 'he' | 
     linkedinUrl: linkedinMatch?.[0] || '',
     githubUrl: githubMatch?.[0] || '',
     portfolioUrl: '',
-    currentTitle: skills.length > 0 ? `${skills.slice(0, 2).join(' / ')} Specialist` : 'Software Engineer',
+    currentTitle: skills.length > 0 ? `${skills.slice(0, 2).join(' / ')} Specialist` : candidateTitleLine || '',
     skills,
     summary: rawCvText.slice(0, 420),
     experience: [],
     education: [],
     preferences: {
-      targetRoles: [],
+      targetRoles: candidateTitleLine ? [candidateTitleLine] : [],
+      searchQueriesHe: [],
+      searchQueriesEn: [],
+      matchKeywords: [...skills, ...(candidateTitleLine ? [candidateTitleLine] : [])],
       seniority: '',
       workModels: [],
       locations: [],
@@ -307,6 +323,9 @@ export async function parseCvAndFindGapsBrowser(
     education: Array<{ degree: string; institution: string; year: string }>;
     inferredPreferences: {
       targetRoles: string[];
+      searchQueriesHe?: string[];
+      searchQueriesEn?: string[];
+      matchKeywords?: string[];
       seniority: string;
       workModels: WorkModel[];
       locations: string[];
@@ -321,9 +340,14 @@ export async function parseCvAndFindGapsBrowser(
     }>;
   }
 
-  const prompt = `אתה יועץ קריירה ומגייס טכנולוגי בכיר בישראל.
+  const prompt = `אתה יועץ קריירה ומגייס בכיר בישראל בכל התחומים (הייטק, פסיכולוגיה, משאבי אנוש, חינוך, פיננסים, משפטים, שיווק, עיצוב, תפעול, בריאות ועוד).
 חלץ במדויק את כל הפרטים הקיימים בקורות החיים (אל תמציא כלום!).
-בנוסף, בדוק מה חסר או לא ברור בקורות החיים כדי שנוכל להחליט אילו משרות מ-24 השעות האחרונות רלוונטיות ולמלא טפסי הגשה (שכר ברוטו, היברידי/מרחוק/משרד, אזורים בארץ, בכירות, הודעה מוקדמת, חברות חסומות, קישורי LinkedIn/GitHub אם חסרים).
+בנוסף:
+1. הפק מונחי חיפוש קצרים ללוחות דרושים בישראל ובעולם (גם בעברית וגם באנגלית) ומילות מפתח דו-לשוניות:
+   - searchQueriesHe: 2-4 ביטויי חיפוש קצרים בעברית (1-3 מילים כל אחד — לעולם לא משפטים ארוכים).
+   - searchQueriesEn: 2-4 ביטויי חיפוש קצרים באנגלית (1-3 מילים כל אחד).
+   - matchKeywords: 12-25 מילות מפתח מקצועיות דו-לשוניות (בעברית ובאנגלית) של תפקידים קרובים, מיומנויות ומילים נרדפות.
+2. בדוק מה חסר או לא ברור בקורות החיים כדי שנוכל להחליט אילו משרות מ-24 השעות האחרונות רלוונטיות ולמלא טפסי הגשה (שכר ברוטו, היברידי/מרחוק/משרד, אזורים בארץ, בכירות, הודעה מוקדמת, חברות חסומות, קישורי LinkedIn/Portfolio אם חסרים).
 שאל אך ורק על מה שלא מופיע בבירור בקורות החיים. נסח 5-8 שאלות ממוקדות בעברית עם הצעות תשובה מהירות (suggestedOptions).
 
 קורות חיים:
@@ -347,6 +371,9 @@ ${rawCvText.slice(0, 18000)}
   "education": [{"degree": "string", "institution": "string", "year": "string"}],
   "inferredPreferences": {
     "targetRoles": ["string"],
+    "searchQueriesHe": ["2-4 short Hebrew search terms (1-3 words)"],
+    "searchQueriesEn": ["2-4 short English search terms (1-3 words)"],
+    "matchKeywords": ["12-25 bilingual Hebrew & English role/skill keywords"],
     "seniority": "string",
     "workModels": ["remote" | "hybrid" | "onsite"],
     "locations": ["string"],
@@ -384,6 +411,15 @@ ${rawCvText.slice(0, 18000)}
       education: Array.isArray(parsed.education) ? parsed.education : [],
       preferences: {
         targetRoles: parsed.inferredPreferences?.targetRoles || [],
+        searchQueriesHe: Array.isArray(parsed.inferredPreferences?.searchQueriesHe)
+          ? parsed.inferredPreferences.searchQueriesHe.filter(Boolean)
+          : [],
+        searchQueriesEn: Array.isArray(parsed.inferredPreferences?.searchQueriesEn)
+          ? parsed.inferredPreferences.searchQueriesEn.filter(Boolean)
+          : [],
+        matchKeywords: Array.isArray(parsed.inferredPreferences?.matchKeywords)
+          ? parsed.inferredPreferences.matchKeywords.filter(Boolean)
+          : [],
         seniority: parsed.inferredPreferences?.seniority || '',
         workModels: parsed.inferredPreferences?.workModels || [],
         locations: parsed.inferredPreferences?.locations || [],
@@ -455,6 +491,9 @@ export function applyQuestionAnswerToProfileBrowser(
       break;
     case 'targetRoles':
       prefs.targetRoles = list;
+      prefs.searchQueriesHe = undefined;
+      prefs.searchQueriesEn = undefined;
+      prefs.matchKeywords = undefined;
       break;
     case 'seniority':
       prefs.seniority = clean;

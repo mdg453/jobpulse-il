@@ -10,17 +10,22 @@ import { parseGreenhouseJobs } from '../crawlers/greenhouse.js';
 import { parseDrushimHtml, parseHebrewRelativeDate } from '../crawlers/israeliBoards.js';
 import { parseLeverJobs } from '../crawlers/lever.js';
 import { parseLinkedInPublicCards } from '../crawlers/linkedinPublic.js';
+import { deriveSearchKeywords, preFilterByProfile } from '../crawlers/orchestrator.js';
 import { isWithinFreshnessWindow, matchesIsraelOrRemote, normalizeDedupKey } from '../crawlers/types.js';
 import { parseWorkableJobs } from '../crawlers/workable.js';
 import {
   answerClarifyingQuestion,
+  createCrawlRun,
   getClarifyingQuestions,
   getProfile,
   getSettings,
   initDatabase,
+  listCrawlRuns,
   listJobs,
   listSources,
   replaceClarifyingQuestions,
+  resetJobsAndHistory,
+  saveApplicationPack,
   saveProfile,
   setDbForTesting,
   updateJobDecision,
@@ -383,5 +388,141 @@ describe('Anti-Bot & Auth Wall Safety Guard', () => {
       bodyText: 'Apply for this job',
     });
     assert.equal(cleanOpenForm, null);
+  });
+});
+
+describe('CV Replacement Reset & Bilingual Non-Tech Search', () => {
+  it('resets jobs, application packs, and crawl runs while preserving sources and settings', () => {
+    const sourcesBefore = listSources().length;
+    const nowIso = new Date().toISOString();
+    const job = upsertJob({
+      id: 'job-reset-test',
+      dedupKey: normalizeDedupKey('TestCo', 'Engineer', 'https://example.com/job/reset-test'),
+      externalId: 'reset-test',
+      source: 'Greenhouse • TestCo',
+      atsType: 'greenhouse',
+      company: 'TestCo',
+      title: 'Engineer',
+      location: 'Tel Aviv, Israel',
+      workModel: 'hybrid',
+      publishedAt: nowIso,
+      firstSeenAt: nowIso,
+      isExactTimestamp: true,
+      url: 'https://example.com/job/reset-test',
+      applyUrl: 'https://example.com/job/reset-test',
+      description: 'Test role',
+      matchScore: 80,
+      isRelevant: true,
+      hebrewSummary: 'סיכום',
+      whyItFits: [],
+      gapsOrWatchouts: [],
+      detectedSkills: [],
+      userDecision: 'approved',
+      applicationStatus: 'ready_for_manual_submit',
+      updatedAt: nowIso,
+    });
+    saveApplicationPack({
+      id: 'pack-reset-test',
+      jobId: job.id,
+      tailoredCvHtml: '<html></html>',
+      coverLetter: 'hello',
+      coverLetterLang: 'en',
+      screeningAnswers: [],
+      methodUsed: 'manual',
+      createdAt: nowIso,
+    });
+    createCrawlRun({
+      id: 'run-reset-test',
+      startedAt: nowIso,
+      finishedAt: nowIso,
+      status: 'completed',
+      totalFetched: 10,
+      within24hCount: 5,
+      matchedCount: 1,
+      sourceStats: [],
+    });
+
+    assert.ok(listJobs({ hours: 0 }).length >= 1);
+    assert.ok(listCrawlRuns().length >= 1);
+
+    const resetResult = resetJobsAndHistory();
+    assert.ok(resetResult.deletedJobs >= 1);
+    assert.ok(resetResult.deletedPacks >= 1);
+    assert.ok(resetResult.deletedRuns >= 1);
+    assert.equal(listJobs({ hours: 0 }).length, 0);
+    assert.equal(listCrawlRuns().length, 0);
+    assert.equal(listSources().length, sourcesBefore);
+    assert.equal(getSettings().freshnessHours, 24);
+  });
+
+  it('derives bilingual non-tech search queries without falling back to Software Engineer and matches English HR/Psychology ATS jobs', () => {
+    const roniProfile = {
+      rawCvText: 'רוני לוי\nפסיכולוגיה תעסוקתית\nמיון והערכה',
+      cvFilename: 'roni.pdf',
+      cvLanguage: 'he' as const,
+      fullName: 'רוני לוי',
+      email: 'roni@example.com',
+      phone: '050-0000000',
+      linkedinUrl: '',
+      githubUrl: '',
+      portfolioUrl: '',
+      currentTitle: 'מתמחה בפסיכולוגיה תעסוקתית / מיון והערכה',
+      skills: ['מיון והערכה', 'ראיונות אישיותיים', 'ניתוח נתונים'],
+      experience: [],
+      education: [],
+      preferences: {
+        targetRoles: ['התמחות בפסיכולוגיה תעסוקתית בענף 2 - טיפול'],
+        searchQueriesHe: ['פסיכולוגיה תעסוקתית', 'מיון והערכה'],
+        searchQueriesEn: ['Talent Assessment', 'Organizational Psychology'],
+        matchKeywords: ['Talent Assessment', 'Organizational Psychology', 'People Operations', 'HR', 'Recruiter'],
+        seniority: 'Junior / Entry Level',
+        workModels: ['hybrid' as const],
+        locations: ['תל אביב והמרכז'],
+        languages: ['עברית', 'אנגלית'],
+        blockedCompanies: [],
+        preferredIndustries: [],
+        dealBreakers: [],
+      },
+      updatedAt: new Date().toISOString(),
+    };
+
+    const keywords = deriveSearchKeywords(roniProfile);
+    assert.ok(!keywords.includes('Software Engineer'), 'Should not default to Software Engineer for non-tech CV');
+    assert.ok(keywords.includes('Talent Assessment'));
+    assert.ok(keywords.includes('פסיכולוגיה תעסוקתית'));
+
+    const englishHrJob = {
+      externalId: 'hr-1',
+      source: 'Greenhouse • Wix',
+      atsType: 'greenhouse' as const,
+      company: 'Wix',
+      title: 'Talent Assessment & People Operations Specialist',
+      location: 'Tel Aviv, Israel',
+      workModel: 'hybrid' as const,
+      publishedAt: new Date().toISOString(),
+      isExactTimestamp: true,
+      url: 'https://boards.greenhouse.io/wix/jobs/999',
+      applyUrl: 'https://boards.greenhouse.io/wix/jobs/999',
+      description: 'Looking for an Organizational Psychology / HR specialist to run interviews and assessment.',
+    };
+    assert.equal(preFilterByProfile(englishHrJob, roniProfile), true);
+
+    const linkedInHebrewJob = {
+      ...englishHrJob,
+      externalId: 'li-1',
+      source: 'LinkedIn Israel (24h)',
+      atsType: 'linkedin' as const,
+      title: 'רכז/ת גיוס והערכה',
+      description: 'משרה בפסיכולוגיה ואבחון ארגוני',
+    };
+    assert.equal(preFilterByProfile(linkedInHebrewJob, roniProfile), true);
+
+    const ctaNoiseJob = {
+      ...englishHrJob,
+      externalId: 'noise-1',
+      atsType: 'custom_url' as const,
+      title: 'Apply now',
+    };
+    assert.equal(preFilterByProfile(ctaNoiseJob, roniProfile), false);
   });
 });

@@ -109,15 +109,30 @@ export async function resolveLinkedInExternalApplyUrl(externalId: string): Promi
   }
 }
 
+function selectBalancedLinkedInQueries(keywords: string[]): string[] {
+  const clean = Array.from(new Set(keywords.map((k) => k.trim()).filter(Boolean)));
+  if (clean.length === 0) return ['Software Engineer'];
+  const he = clean.filter((k) => /[\u0590-\u05FF]/.test(k)).slice(0, 2);
+  const en = clean.filter((k) => !/[\u0590-\u05FF]/.test(k)).slice(0, 2);
+  const combined: string[] = [];
+  for (let i = 0; i < 2 && combined.length < 3; i++) {
+    if (i < en.length && combined.length < 3) combined.push(en[i]);
+    if (i < he.length && combined.length < 3) combined.push(he[i]);
+  }
+  return combined.length > 0 ? combined : clean.slice(0, 3);
+}
+
 export async function crawlLinkedInPublic(ctx: AdapterContext): Promise<{ total: number; jobs: RawJob[] }> {
-  const queries = ctx.searchKeywords.length > 0 ? ctx.searchKeywords.slice(0, 2) : ['Software Engineer'];
+  const queries = selectBalancedLinkedInQueries(ctx.searchKeywords);
+  const tprSeconds = Math.max(86400, Math.round((ctx.freshnessHours || 24) * 3600));
   const allJobs: RawJob[] = [];
+  const seenUrls = new Set<string>();
   let total = 0;
 
   for (const kw of queries) {
     const endpoint = `https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=${encodeURIComponent(
       kw,
-    )}&location=${encodeURIComponent(ctx.source.identifier || 'Israel')}&f_TPR=r86400&start=0`;
+    )}&location=${encodeURIComponent(ctx.source.identifier || 'Israel')}&f_TPR=r${tprSeconds}&start=0`;
 
     const res = await fetchWithTimeout(endpoint, {
       headers: { 'Accept-Language': 'en-US,en;q=0.9,he;q=0.8' },
@@ -139,7 +154,11 @@ export async function crawlLinkedInPublic(ctx: AdapterContext): Promise<{ total:
 
     const parsed = parseLinkedInPublicCards(html, ctx.freshnessHours);
     total += parsed.total;
-    allJobs.push(...parsed.jobs);
+    for (const job of parsed.jobs) {
+      if (seenUrls.has(job.url)) continue;
+      seenUrls.add(job.url);
+      allJobs.push(job);
+    }
     await new Promise((r) => setTimeout(r, 1500));
   }
 

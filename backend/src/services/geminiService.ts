@@ -1,6 +1,6 @@
 import { GoogleGenAI } from '@google/genai';
 import { v4 as uuidv4 } from 'uuid';
-import { getEffectiveGeminiApiKey, getProfile, getSettings, listJobs, upsertJob } from '../db/database.js';
+import { getEffectiveGeminiApiKey, getProfile, getSettings, listJobs, saveProfile, upsertJob } from '../db/database.js';
 import {
   GEMINI_MODEL_OPTIONS,
   type ApplicationPack,
@@ -266,7 +266,21 @@ function heuristicParseCv(rawCvText: string, filename: string, language: 'he' | 
   ];
   const lowerText = rawCvText.toLowerCase();
   const detectedSkills = commonTech.filter((s) => lowerText.includes(s.toLowerCase()));
-  const firstLine = rawCvText.split('\n').map((l) => l.trim()).find((l) => l.length > 2 && l.length < 60) || 'מועמד/ת';
+  const lines = rawCvText
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l.length > 2 && l.length < 70);
+  const firstLine = lines[0] || 'מועמד/ת';
+  const candidateTitleLine = lines
+    .slice(1)
+    .find(
+      (l) =>
+        !l.includes('@') &&
+        !/(?:\+972|0)[-\s]?5\d/.test(l) &&
+        !/https?:\/\//i.test(l) &&
+        l.length >= 3 &&
+        l.length <= 70,
+    );
 
   const profile: CandidateProfile = {
     rawCvText,
@@ -278,13 +292,16 @@ function heuristicParseCv(rawCvText: string, filename: string, language: 'he' | 
     linkedinUrl: linkedinMatch?.[0] || '',
     githubUrl: githubMatch?.[0] || '',
     portfolioUrl: '',
-    currentTitle: detectedSkills.length > 0 ? `${detectedSkills.slice(0, 2).join(' / ')} Specialist` : 'Software Engineer',
+    currentTitle: detectedSkills.length > 0 ? `${detectedSkills.slice(0, 2).join(' / ')} Specialist` : candidateTitleLine || '',
     skills: detectedSkills,
     summary: rawCvText.slice(0, 420),
     experience: [],
     education: [],
     preferences: {
-      targetRoles: [],
+      targetRoles: candidateTitleLine ? [candidateTitleLine] : [],
+      searchQueriesHe: [],
+      searchQueriesEn: [],
+      matchKeywords: [...detectedSkills, ...(candidateTitleLine ? [candidateTitleLine] : [])],
       seniority: '',
       workModels: [],
       locations: [],
@@ -327,6 +344,9 @@ export async function parseCvAndFindGaps(
     education: Array<{ degree: string; institution: string; year: string }>;
     inferredPreferences: {
       targetRoles: string[];
+      searchQueriesHe?: string[];
+      searchQueriesEn?: string[];
+      matchKeywords?: string[];
       seniority: string;
       workModels: WorkModel[];
       locations: string[];
@@ -341,13 +361,17 @@ export async function parseCvAndFindGaps(
     }>;
   }
 
-  const prompt = `אתה יועץ קריירה ומגייס טכנולוגי בכיר בישראל.
+  const prompt = `אתה יועץ קריירה ומגייס בכיר בישראל בכל התחומים (הייטק, פסיכולוגיה, משאבי אנוש, חינוך, פיננסים, משפטים, שיווק, עיצוב, תפעול, בריאות ועוד).
 קיבלת את הטקסט הגולמי של קורות חיים של מועמד/ת.
 
 משימה 1: חלץ את כל הפרטים הקיימים במדויק מתוך קורות החיים (אל תמציא פרטים שלא כתובים!).
-משימה 2: בדוק מה חסר או לא ברור בקורות החיים כדי שנוכל:
+משימה 2: הפק מונחי חיפוש מדויקים ללוחות דרושים בישראל ובעולם (גם בעברית וגם באנגלית) כדי שנוכל לחפש ולסנן משרות עבור המועמד/ת ללא תלות בשפת קורות החיים:
+  - searchQueriesHe: 2-4 ביטויי חיפוש קצרים בעברית (1-3 מילים כל אחד, כגון "פסיכולוגיה תעסוקתית", "מיון והערכה", "משאבי אנוש" או לתחום אחר "מנהלת שיווק" — לעולם לא משפטים ארוכים).
+  - searchQueriesEn: 2-4 ביטויי חיפוש קצרים באנגלית (1-3 מילים כל אחד, כגון "Organizational Psychology", "Talent Assessment", "HR Specialist", "People Operations").
+  - matchKeywords: 12-25 מילות מפתח מקצועיות דו-לשוניות (בעברית ובאנגלית) של תפקידים קרובים, מיומנויות ומילים נרדפות, כדי שמנוע ההתאמה יזהה משרות רלוונטיות גם כשלוח המשרות כתוב באנגלית וקורות החיים בעברית (ולהפך).
+משימה 3: בדוק מה חסר או לא ברור בקורות החיים כדי שנוכל:
   א) להחליט במדויק אילו משרות מה-24 שעות האחרונות רלוונטיות (למשל: ציפיות שכר ברוטו בש"ח, העדפת היברידי/מרחוק/משרד, אזורים מועדפים בארץ, תפקידי יעד מדויקים אם יש כמה כיוונים, רמת בכירות, תעשיות/חברות לחסימה כולל חברה נוכחית, תנאי סף/deal breakers).
-  ב) למלא אוטומטית טפסי הגשה ב-ATS (כגון: זמינות/הודעה מוקדמת, קישור LinkedIn/GitHub אם חסר, אישור עבודה/דרכון, שפות).
+  ב) למלא אוטומטית טפסי הגשה ב-ATS (כגון: זמינות/הודעה מוקדמת, קישור LinkedIn/Portfolio אם חסר ורלוונטי, אישור עבודה/דרכון, שפות).
 
 הנחיה קריטית: שאל אך ורק על דברים שלא מופיעים בצורה ברורה בקורות החיים! אם נתון כבר כתוב במפורש (למשל טלפון, LinkedIn או עיר מגורים אם כתובה), אל תשאל עליו. נסח בין 5 ל-8 שאלות ממוקדות, נעימות וברורות בעברית עם הצעות תשובה מהירות (suggestedOptions).
 
@@ -372,6 +396,9 @@ ${rawCvText.slice(0, 18000)}
   "education": [{"degree": "string", "institution": "string", "year": "string"}],
   "inferredPreferences": {
     "targetRoles": ["string"],
+    "searchQueriesHe": ["2-4 short Hebrew search terms (1-3 words)"],
+    "searchQueriesEn": ["2-4 short English search terms (1-3 words)"],
+    "matchKeywords": ["12-25 bilingual Hebrew & English role/skill keywords"],
     "seniority": "string",
     "workModels": ["remote" | "hybrid" | "onsite"],
     "locations": ["string"],
@@ -409,6 +436,15 @@ ${rawCvText.slice(0, 18000)}
       education: Array.isArray(parsed.education) ? parsed.education : [],
       preferences: {
         targetRoles: parsed.inferredPreferences?.targetRoles || [],
+        searchQueriesHe: Array.isArray(parsed.inferredPreferences?.searchQueriesHe)
+          ? parsed.inferredPreferences.searchQueriesHe.filter(Boolean)
+          : [],
+        searchQueriesEn: Array.isArray(parsed.inferredPreferences?.searchQueriesEn)
+          ? parsed.inferredPreferences.searchQueriesEn.filter(Boolean)
+          : [],
+        matchKeywords: Array.isArray(parsed.inferredPreferences?.matchKeywords)
+          ? parsed.inferredPreferences.matchKeywords.filter(Boolean)
+          : [],
         seniority: parsed.inferredPreferences?.seniority || '',
         workModels: parsed.inferredPreferences?.workModels || [],
         locations: parsed.inferredPreferences?.locations || [],
@@ -482,6 +518,9 @@ export function applyQuestionAnswerToProfile(
       break;
     case 'targetRoles':
       prefs.targetRoles = list;
+      prefs.searchQueriesHe = undefined;
+      prefs.searchQueriesEn = undefined;
+      prefs.matchKeywords = undefined;
       break;
     case 'seniority':
       prefs.seniority = clean;
@@ -585,7 +624,14 @@ ${JSON.stringify(history.slice(-8))}
       ...profile,
       preferences: {
         ...profile.preferences,
-        ...(p.targetRoles ? { targetRoles: p.targetRoles } : {}),
+        ...(p.targetRoles
+          ? {
+              targetRoles: p.targetRoles,
+              searchQueriesHe: undefined,
+              searchQueriesEn: undefined,
+              matchKeywords: undefined,
+            }
+          : {}),
         ...(p.seniority ? { seniority: p.seniority } : {}),
         ...(p.workModels ? { workModels: p.workModels } : {}),
         ...(p.locations ? { locations: p.locations } : {}),
@@ -594,11 +640,25 @@ ${JSON.stringify(history.slice(-8))}
         ...(p.blockedCompanies
           ? { blockedCompanies: Array.from(new Set([...profile.preferences.blockedCompanies, ...p.blockedCompanies])) }
           : {}),
-        ...(p.preferredIndustries ? { preferredIndustries: p.preferredIndustries } : {}),
+        ...(p.preferredIndustries
+          ? {
+              preferredIndustries: p.preferredIndustries,
+              searchQueriesHe: undefined,
+              searchQueriesEn: undefined,
+              matchKeywords: undefined,
+            }
+          : {}),
         ...(p.dealBreakers
           ? { dealBreakers: Array.from(new Set([...profile.preferences.dealBreakers, ...p.dealBreakers])) }
           : {}),
-        ...(p.extraNotes ? { extraNotes: p.extraNotes } : {}),
+        ...(p.extraNotes
+          ? {
+              extraNotes: p.extraNotes,
+              searchQueriesHe: undefined,
+              searchQueriesEn: undefined,
+              matchKeywords: undefined,
+            }
+          : {}),
       },
     };
     return {
@@ -969,4 +1029,129 @@ ${JSON.stringify(extraQuestions)}
     methodUsed,
     createdAt: new Date().toISOString(),
   };
+}
+
+function isHebrewText(s: string): boolean {
+  return /[\u0590-\u05FF]/.test(s);
+}
+
+function deterministicBilingualFallback(profile: CandidateProfile): {
+  searchQueriesHe: string[];
+  searchQueriesEn: string[];
+  matchKeywords: string[];
+} {
+  const candidates = [
+    ...profile.preferences.targetRoles,
+    profile.currentTitle,
+    ...profile.experience.slice(0, 3).map((e) => e.role),
+    ...profile.skills.slice(0, 10),
+  ]
+    .flatMap((s) => s.split(/[/|,;()-]+/))
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 2);
+
+  const heSet = new Set<string>();
+  const enSet = new Set<string>();
+  const kwSet = new Set<string>();
+
+  for (const item of candidates) {
+    const words = item.split(/\s+/).filter((w) => w.length >= 2);
+    const shortTerm = words.slice(0, 3).join(' ');
+    if (!shortTerm) continue;
+    kwSet.add(item);
+    for (const w of words) kwSet.add(w);
+    if (isHebrewText(shortTerm)) {
+      if (heSet.size < 4) heSet.add(shortTerm);
+    } else {
+      if (enSet.size < 4) enSet.add(shortTerm);
+    }
+  }
+
+  return {
+    searchQueriesHe: Array.from(heSet),
+    searchQueriesEn: Array.from(enSet),
+    matchKeywords: Array.from(kwSet).slice(0, 25),
+  };
+}
+
+/**
+ * Ensures any CandidateProfile (including previously uploaded or non-tech/Hebrew CVs)
+ * has short bilingual Hebrew + English job-board search queries and ATS matching keywords.
+ */
+export async function ensureBilingualSearchTerms(profile: CandidateProfile): Promise<CandidateProfile> {
+  const hasEn = (profile.preferences.searchQueriesEn?.length || 0) > 0;
+  const hasKw = (profile.preferences.matchKeywords?.length || 0) > 0;
+  if (hasEn && hasKw) return profile;
+
+  let queriesHe = profile.preferences.searchQueriesHe || [];
+  let queriesEn = profile.preferences.searchQueriesEn || [];
+  let matchKeywords = profile.preferences.matchKeywords || [];
+
+  if (getEffectiveGeminiApiKey()) {
+    interface BilingualSearchResponse {
+      searchQueriesHe: string[];
+      searchQueriesEn: string[];
+      matchKeywords: string[];
+    }
+
+    const prompt = `אתה מומחה חיפוש עבודה וגיוס בישראל בכל התחומים (הייטק, פסיכולוגיה, משאבי אנוש, פיננסים, משפטים, שיווק, עיצוב, בריאות, תפעול, חינוך ועוד).
+קבל פרופיל מועמד/ת והפק מונחי חיפוש קצרים ללוחות דרושים בישראל (LinkedIn Israel, Drushim, Secret Tel Aviv) וכן מילות מפתח להתאמת משרות באתרי חברות באנגלית ובעברית.
+
+פרופיל המועמד/ת:
+${JSON.stringify({
+  currentTitle: profile.currentTitle,
+  targetRoles: profile.preferences.targetRoles,
+  skills: profile.skills,
+  experienceRoles: profile.experience.map((e) => e.role),
+  education: profile.education.map((e) => e.degree),
+  preferredIndustries: profile.preferences.preferredIndustries,
+  extraNotes: profile.preferences.extraNotes,
+  summary: profile.summary.slice(0, 500),
+})}
+
+הנחיות קריטיות:
+- searchQueriesHe: 2-4 ביטויים קצרים בעברית (1-3 מילים כל אחד) שאיתם מחפשים משרות בישראל (לעולם לא משפטים ארוכים).
+- searchQueriesEn: 2-4 ביטויים קצרים באנגלית (1-3 מילים כל אחד) של התפקידים המקבילים בישראל (כדי למצוא משרות ב-LinkedIn Israel ובחברות הייטק/גלובליות).
+- matchKeywords: 12-25 מילות מפתח מקצועיות באנגלית ובעברית (תפקידים קרובים, מילים נרדפות ומיומנויות).
+
+החזר JSON בדיוק במבנה:
+{
+  "searchQueriesHe": ["string"],
+  "searchQueriesEn": ["string"],
+  "matchKeywords": ["string"]
+}`;
+
+    try {
+      const res = await callGeminiJson<BilingualSearchResponse>(prompt);
+      if (Array.isArray(res.searchQueriesHe) && res.searchQueriesHe.length > 0) {
+        queriesHe = res.searchQueriesHe.map((s) => String(s).trim()).filter(Boolean).slice(0, 5);
+      }
+      if (Array.isArray(res.searchQueriesEn) && res.searchQueriesEn.length > 0) {
+        queriesEn = res.searchQueriesEn.map((s) => String(s).trim()).filter(Boolean).slice(0, 5);
+      }
+      if (Array.isArray(res.matchKeywords) && res.matchKeywords.length > 0) {
+        matchKeywords = res.matchKeywords.map((s) => String(s).trim()).filter(Boolean).slice(0, 30);
+      }
+    } catch (err) {
+      console.warn('[Gemini] ensureBilingualSearchTerms fell back:', err);
+    }
+  }
+
+  if (queriesEn.length === 0 || matchKeywords.length === 0) {
+    const fb = deterministicBilingualFallback(profile);
+    if (queriesHe.length === 0) queriesHe = fb.searchQueriesHe;
+    if (queriesEn.length === 0) queriesEn = fb.searchQueriesEn;
+    if (matchKeywords.length === 0) matchKeywords = fb.matchKeywords;
+  }
+
+  const updated: CandidateProfile = {
+    ...profile,
+    preferences: {
+      ...profile.preferences,
+      searchQueriesHe: queriesHe,
+      searchQueriesEn: queriesEn,
+      matchKeywords,
+    },
+  };
+  return saveProfile(updated);
 }

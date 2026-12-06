@@ -136,6 +136,12 @@ export function getServerlessProfileBundle(): {
   };
 }
 
+export function resetServerlessHistory(): void {
+  localStorage.removeItem(KEYS.jobs);
+  localStorage.removeItem(KEYS.packs);
+  localStorage.removeItem(KEYS.runs);
+}
+
 export async function uploadCvServerless(file: File) {
   const parsed = await extractTextFromCvBrowser(file);
   const settings = getServerlessSettings();
@@ -150,16 +156,17 @@ export async function uploadCvServerless(file: File) {
     id: genId(),
     role: 'assistant',
     content: usedFallback
-      ? `קראתי את קורות החיים (${file.name}). כדי להפעיל ניתוח AI מתקדם ותקצירים חכמים בדפדפן, הדבק מפתח Gemini API בהגדרות.`
-      : `ניתחתי את קורות החיים שלך (${file.name}) עם Gemini AI! זיהיתי ${profile.skills.length} מיומנויות והכנתי ${questions.length} שאלות קצרות רק על פרטים שחסרים בקו"ח.`,
+      ? `קראתי את קורות החיים (${file.name}) ואיפסתי את היסטוריית המשרות הקודמת. כדי להפעיל ניתוח AI מתקדם ותקצירים חכמים בדפדפן, הדבק מפתח Gemini API בהגדרות.`
+      : `ניתחתי את קורות החיים החדשים שלך (${file.name}) עם Gemini AI ואיפסתי את היסטוריית המשרות הקודמת! זיהיתי ${profile.skills.length} מיומנויות והכנתי ${questions.length} שאלות קצרות רק על פרטים שחסרים בקו"ח.`,
     createdAt: new Date().toISOString(),
   };
 
+  resetServerlessHistory();
   writeJson(KEYS.profile, profile);
   writeJson(KEYS.questions, questions);
   writeJson(KEYS.chat, [greeting]);
 
-  return { profile, questions, chat: [greeting], usedFallback };
+  return { profile, questions, chat: [greeting], usedFallback, historyReset: true, crawlStarted: true };
 }
 
 export function bulkAnswerServerless(answers: Record<string, string>) {
@@ -279,13 +286,16 @@ export async function loadSnapshotAndScore(forceRescore = false): Promise<{
     // Filter out blocked companies and pre-rank by profile keywords so Gemini scores the best 40 fresh jobs
     const blocked = (profile?.preferences.blockedCompanies || []).map((b) => b.toLowerCase().trim()).filter(Boolean);
     const keywords = [
+      ...(profile?.preferences.matchKeywords || []),
+      ...(profile?.preferences.searchQueriesEn || []),
+      ...(profile?.preferences.searchQueriesHe || []),
       ...(profile?.preferences.targetRoles || []),
       profile?.currentTitle || '',
-      ...(profile?.skills.slice(0, 12) || []),
+      ...(profile?.skills.slice(0, 15) || []),
     ]
       .join(' ')
       .toLowerCase()
-      .split(/[\s,;/|]+/)
+      .split(/[\s,;/|()]+/)
       .filter((w) => w.length >= 2);
 
     const prioritized = toScore

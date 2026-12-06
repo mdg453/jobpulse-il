@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { Bot, CheckCircle2, FileUp, Send, Sparkles } from 'lucide-react';
+import { Bot, CheckCircle2, FileUp, RotateCcw, Send, Sparkles } from 'lucide-react';
 import { api } from '../api/client';
 import type { CandidateProfile, ChatMessage, ClarifyingQuestion } from '../../../shared/types';
 
@@ -12,6 +12,13 @@ interface ProfileAndInterviewProps {
     questions?: ClarifyingQuestion[];
     chat?: ChatMessage[];
   }) => void;
+  onCvReplaced: (data: {
+    profile: CandidateProfile;
+    questions: ClarifyingQuestion[];
+    chat: ChatMessage[];
+    crawlStarted?: boolean;
+  }) => void;
+  onResetHistory: () => Promise<void>;
   onStartScan: () => void;
 }
 
@@ -20,10 +27,13 @@ export function ProfileAndInterview({
   questions,
   chat,
   onUpdated,
+  onCvReplaced,
+  onResetHistory,
   onStartScan,
 }: ProfileAndInterviewProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
+  const [resettingHistory, setResettingHistory] = useState(false);
   const [dragActive, setDragActive] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -39,16 +49,37 @@ export function ProfileAndInterview({
     setStatusMsg(null);
     try {
       const res = await api.uploadCv(file);
-      onUpdated({ profile: res.profile, questions: res.questions, chat: res.chat });
+      setDraftAnswers({});
+      onCvReplaced({
+        profile: res.profile,
+        questions: res.questions,
+        chat: res.chat,
+        crawlStarted: res.crawlStarted,
+      });
       setStatusMsg(
         res.usedFallback
-          ? 'קורות החיים נקלטו! (פועל במצב בסיסי — להסקת שאלות חכמה במיוחד מומלץ לחבר מפתח Gemini בהגדרות).'
-          : 'קורות החיים נותחו בהצלחה עם Gemini AI! בדוק את השאלות למטה על מה שחסר בקו"ח.',
+          ? 'קורות החיים החדשים נקלטו, היסטוריית המשרות הקודמת אופסה והסריקה החדשה התחילה! (להסקת שאלות חכמה במיוחד מומלץ לחבר מפתח Gemini בהגדרות).'
+          : 'קורות החיים החדשים נותחו, היסטוריית המשרות וההגשות הקודמת אופסה, וסריקה חדשה בהתאמה לקו"ח החדשים התחילה!',
       );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'שגיאה בהעלאת קורות החיים');
     } finally {
       setUploading(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  }
+
+  async function handleResetClick() {
+    setResettingHistory(true);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      await onResetHistory();
+      setStatusMsg('ההיסטוריה אופסה, מילות החיפוש עודכנו לקו"ח הפעילים והסריקה החדשה יצאה לדרך!');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'שגיאה באיפוס ההיסטוריה');
+    } finally {
+      setResettingHistory(false);
     }
   }
 
@@ -176,7 +207,20 @@ export function ProfileAndInterview({
         <>
           {/* Parsed Profile Summary */}
           <section className="card">
-            <h2 className="card-title">2. מה שהמערכת קלטה מקורות החיים</h2>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem', marginBottom: '0.75rem' }}>
+              <h2 className="card-title" style={{ marginBottom: 0 }}>
+                2. מה שהמערכת קלטה מקורות החיים
+              </h2>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => void handleResetClick()}
+                disabled={resettingHistory || uploading}
+              >
+                <RotateCcw size={15} />
+                {resettingHistory ? 'מאפס וסורק...' : 'אפס היסטוריה וסרוק מחדש'}
+              </button>
+            </div>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '0.8rem', marginBottom: '0.85rem' }}>
               <div>
                 <div className="hint">שם מלא</div>
@@ -204,12 +248,34 @@ export function ProfileAndInterview({
               </div>
             </div>
             {profile.skills.length > 0 && (
-              <div className="chips-row">
+              <div className="chips-row" style={{ marginBottom: '0.65rem' }}>
                 {profile.skills.slice(0, 22).map((s) => (
                   <span key={s} className="chip">
                     {s}
                   </span>
                 ))}
+              </div>
+            )}
+            {((profile.preferences.searchQueriesHe?.length || 0) > 0 ||
+              (profile.preferences.searchQueriesEn?.length || 0) > 0 ||
+              profile.preferences.targetRoles.length > 0) && (
+              <div>
+                <div className="hint" style={{ marginBottom: '0.35rem' }}>
+                  מונחי חיפוש פעילים בסורק (עברית + אנגלית):
+                </div>
+                <div className="chips-row">
+                  {Array.from(
+                    new Set([
+                      ...(profile.preferences.searchQueriesHe || []),
+                      ...(profile.preferences.searchQueriesEn || []),
+                      ...profile.preferences.targetRoles,
+                    ]),
+                  ).map((q) => (
+                    <span key={q} className="chip chip-good">
+                      {q}
+                    </span>
+                  ))}
+                </div>
               </div>
             )}
           </section>

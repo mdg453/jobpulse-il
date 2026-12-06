@@ -23,6 +23,7 @@ import {
   listJobsServerless,
   loadSnapshotAndScore,
   preparePackServerless,
+  resetServerlessHistory,
   sendChatServerless,
   setJobDecisionServerless,
   setJobStatusServerless,
@@ -189,11 +190,40 @@ export const api = {
         questions: ClarifyingQuestion[];
         chat: ChatMessage[];
         usedFallback: boolean;
+        historyReset?: boolean;
+        deletedJobs?: number;
+        crawlStarted?: boolean;
       }>('/api/profile/upload-cv', { method: 'POST', body: fd });
     }
     const res = await uploadCvServerless(file);
     await loadSnapshotAndScore(true);
     return res;
+  },
+
+  resetHistoryAndRescan: async () => {
+    const mode = await detectAppMode();
+    if (mode === 'backend') {
+      return apiFetch<{
+        ok: boolean;
+        deletedJobs: number;
+        deletedPacks: number;
+        deletedRuns: number;
+        crawlStarted: boolean;
+        profile: CandidateProfile | null;
+      }>('/api/profile/reset-history', { method: 'POST' });
+    }
+    resetServerlessHistory();
+    await triggerCloudCrawlDispatch().catch(() => false);
+    const snap = await loadSnapshotAndScore(true);
+    return {
+      ok: true,
+      deletedJobs: 0,
+      deletedPacks: 0,
+      deletedRuns: 0,
+      crawlStarted: true,
+      profile: getServerlessProfileBundle().profile,
+      snapCount: snap.jobs.length,
+    };
   },
 
   bulkAnswerQuestions: async (answers: Record<string, string>) => {
@@ -457,6 +487,7 @@ export function useEventStream(onEvent: (evt: SsePayload) => void, refreshKey = 
 
       const events: SsePayload['type'][] = [
         'connected',
+        'history_reset',
         'crawl_started',
         'crawl_progress',
         'job_discovered',

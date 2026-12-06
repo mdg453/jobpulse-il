@@ -46,6 +46,9 @@ export interface EducationItem {
 
 export interface CandidatePreferences {
   targetRoles: string[];
+  searchQueriesHe?: string[];
+  searchQueriesEn?: string[];
+  matchKeywords?: string[];
   seniority: string;
   workModels: WorkModel[];
   locations: string[];
@@ -218,6 +221,7 @@ export interface UpdateSettingsPayload {
 
 export type SseEventType =
   | 'connected'
+  | 'history_reset'
   | 'crawl_started'
   | 'crawl_progress'
   | 'job_discovered'

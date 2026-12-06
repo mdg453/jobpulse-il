@@ -138,7 +138,8 @@ export function initDatabase(customPath?: string): DatabaseSync {
   // Clean up any foreign/stale jobs that leaked from global Playwright career portals before strict filtering
   db.exec(`
     DELETE FROM jobs
-    WHERE ats_type IN ('microsoft_careers', 'custom_url')
+    WHERE (
+      ats_type IN ('microsoft_careers', 'custom_url')
       AND user_decision = 'pending'
       AND (
         LOWER(title) LIKE '%india%'
@@ -147,7 +148,9 @@ export function initDatabase(customPath?: string): DatabaseSync {
         OR LOWER(title) LIKE '%month ago%'
         OR LOWER(title) LIKE '%months ago%'
         OR LOWER(title) LIKE '%days ago%'
-      );
+      )
+    )
+    OR LOWER(TRIM(title)) IN ('apply now', 'learn more', 'read more');
   `);
 
   if (!customPath) {
@@ -378,6 +381,20 @@ export function addChatMessage(msg: ChatMessage): ChatMessage {
 
 export function clearChatMessages(): void {
   getDb().exec('DELETE FROM interview_chat');
+}
+
+export function resetJobsAndHistory(): { deletedJobs: number; deletedPacks: number; deletedRuns: number } {
+  const db = getDb();
+  const packsRes = db.prepare('DELETE FROM application_packs').run();
+  const jobsRes = db.prepare('DELETE FROM jobs').run();
+  const runsRes = db.prepare('DELETE FROM crawl_runs').run();
+  db.prepare("UPDATE sources SET last_count = 0, updated_at = ?").run(new Date().toISOString());
+
+  return {
+    deletedJobs: Number(jobsRes.changes || 0),
+    deletedPacks: Number(packsRes.changes || 0),
+    deletedRuns: Number(runsRes.changes || 0),
+  };
 }
 
 export function listSources(): CompanySource[] {

@@ -76,7 +76,12 @@ export function App() {
   }, [hoursFilter, loadAll]);
 
   const handleSseEvent = useCallback((evt: SsePayload) => {
-    if (evt.type === 'crawl_started') {
+    if (evt.type === 'history_reset') {
+      setJobs([]);
+      setRuns([]);
+      setModalJobId(null);
+      setRescoreNotice('היסטוריית המשרות הקודמת אופסה — הסורק מחפש כעת משרות חדשות לפי קורות החיים הפעילים.');
+    } else if (evt.type === 'crawl_started') {
       setCrawlerRunning(true);
       setCrawlProgressText('מתחיל סריקה חיה...');
     } else if (evt.type === 'crawl_progress') {
@@ -257,6 +262,33 @@ export function App() {
             if (data.questions) setQuestions(data.questions);
             if (data.chat) setChat(data.chat);
             void loadAll();
+          }}
+          onCvReplaced={(data) => {
+            setJobs([]);
+            setRuns([]);
+            setModalJobId(null);
+            setProfile(data.profile);
+            setQuestions(data.questions);
+            setChat(data.chat);
+            if (data.crawlStarted) {
+              setCrawlerRunning(true);
+              setCrawlProgressText('מאתר משרות חדשות לפי קורות החיים החדשים...');
+            }
+            setRescoreNotice('קורות החיים הוחלפו! ההיסטוריה הקודמת אופסה והסורק החל לחפש משרות תואמות.');
+            void loadAll();
+          }}
+          onResetHistory={async () => {
+            const res = await api.resetHistoryAndRescan();
+            setJobs([]);
+            setRuns([]);
+            setModalJobId(null);
+            if (res.profile) setProfile(res.profile);
+            if (res.crawlStarted) {
+              setCrawlerRunning(true);
+              setCrawlProgressText('סורק משרות חדשות לפי קורות החיים הפעילים...');
+            }
+            setRescoreNotice('היסטוריית המשרות אופסה והסריקה החדשה יצאה לדרך!');
+            await loadAll();
           }}
           onStartScan={() => {
             setActiveTab('jobs');

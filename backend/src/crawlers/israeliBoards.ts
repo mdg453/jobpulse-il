@@ -92,8 +92,91 @@ export function parseDrushimHtml(html: string, freshnessHours: number): { total:
   return { total: items.length, jobs };
 }
 
+async function crawlDrushimWithPlaywright(kw: string, freshnessHours: number): Promise<{ total: number; jobs: RawJob[] }> {
+  const { chromium } = await import('playwright');
+  const browser = await chromium.launch({ headless: true });
+  const targetUrl = kw
+    ? `https://www.drushim.co.il/jobs/search/${encodeURIComponent(kw)}/`
+    : 'https://www.drushim.co.il/jobs/';
+
+  try {
+    const context = await browser.newContext({
+      locale: 'he-IL',
+      userAgent:
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+      viewport: { width: 1280, height: 900 },
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(15000);
+    await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 22000 });
+    await page.waitForTimeout(2500);
+
+    const html = await page.content();
+    const lowerHtml = html.toLowerCase();
+    if (
+      lowerHtml.includes('cf-turnstile') ||
+      lowerHtml.includes('checking your browser') ||
+      lowerHtml.includes('verify you are human') ||
+      lowerHtml.includes('g-recaptcha') ||
+      lowerHtml.includes('access denied')
+    ) {
+      throw new Error('Drushim חסם גישה אוטומטית (אימות אנושי / הגנת בוטים) — דילוג בטוח');
+    }
+
+    const parsedHtml = parseDrushimHtml(html, freshnessHours);
+    if (parsedHtml.jobs.length > 0) {
+      return parsedHtml;
+    }
+
+    // Generic card extraction for dynamic Drushim Vuetify/SPA markup
+    const cards = await page.evaluate(() => {
+      const anchors = Array.from(document.querySelectorAll('a[href*="/job/"]'));
+      const seen = new Set<string>();
+      const out: Array<{ href: string; title: string; cardText: string }> = [];
+      for (const a of anchors) {
+        const href = (a as HTMLAnchorElement).href || '';
+        if (!href || seen.has(href)) continue;
+        seen.add(href);
+        const title = (a.textContent || '').replace(/\s+/g, ' ').trim();
+        const container = a.closest('.job-item, .job-item-main, article, .v-card, li') || a.parentElement;
+        const cardText = (container?.textContent || title).replace(/\s+/g, ' ').trim();
+        if (title.length >= 3) {
+          out.push({ href, title, cardText });
+        }
+      }
+      return out.slice(0, 45);
+    });
+
+    const jobs: RawJob[] = [];
+    for (const c of cards) {
+      const parsedDate = parseHebrewRelativeDate(c.cardText);
+      if (parsedDate && !isWithinFreshnessWindow(parsedDate.iso, freshnessHours)) continue;
+      const idMatch = c.href.match(/\/job\/(\d+)/);
+      jobs.push({
+        externalId: idMatch?.[1] || c.href,
+        source: 'Drushim.co.il',
+        atsType: 'drushim',
+        company: 'מעסיק בדרושים',
+        title: c.title,
+        location: 'ישראל',
+        workModel: inferWorkModel('ישראל', c.cardText),
+        publishedAt: parsedDate?.iso || new Date().toISOString(),
+        isExactTimestamp: parsedDate?.isExact ?? false,
+        url: c.href,
+        applyUrl: c.href,
+        applyEmail: extractEmailFromText(c.cardText),
+        description: c.cardText,
+      });
+    }
+    return { total: cards.length, jobs };
+  } finally {
+    await browser.close().catch(() => undefined);
+  }
+}
+
 export async function crawlDrushim(ctx: AdapterContext): Promise<{ total: number; jobs: RawJob[] }> {
-  const kw = (ctx.searchKeywords[0] || '').trim();
+  const heKw = ctx.searchKeywords.find((k) => /[\u0590-\u05FF]/.test(k));
+  const kw = (heKw || ctx.searchKeywords[0] || '').trim();
   const enc = encodeURIComponent(kw);
   // Drushim changed its URL scheme over time — try known formats until one answers 200
   const candidates = [
@@ -113,13 +196,26 @@ export async function crawlDrushim(ctx: AdapterContext): Promise<{ total: number
       if (!res.ok) continue;
       const html = await res.text();
       const parsed = parseDrushimHtml(html, ctx.freshnessHours);
-      if (parsed.total > 0 || url === candidates[candidates.length - 1]) {
+      if (parsed.total > 0) {
         return parsed;
       }
     } catch {
       // try next format
     }
   }
+
+  // Fallback to Playwright Chromium for SPA-rendered Drushim pages
+  try {
+    const pw = await crawlDrushimWithPlaywright(kw, ctx.freshnessHours);
+    if (pw.total > 0 || pw.jobs.length > 0) {
+      return pw;
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('אימות אנושי')) {
+      throw err;
+    }
+  }
+
   throw new Error(
     `Drushim HTTP ${lastStatus || 'n/a'} — מבנה האתר השתנה או שהוא חוסם סריקה אוטומטית (האתר נטען ב-JavaScript)`,
   );
@@ -198,7 +294,8 @@ export async function crawlSecretTelAviv(ctx: AdapterContext): Promise<{ total: 
 }
 
 export async function crawlRemotive(ctx: AdapterContext): Promise<{ total: number; jobs: RawJob[] }> {
-  const kw = ctx.searchKeywords[0] || '';
+  const enKw = ctx.searchKeywords.find((k) => !/[\u0590-\u05FF]/.test(k)) || '';
+  const kw = enKw.trim();
   const endpoint = kw
     ? `https://remotive.com/api/remote-jobs?search=${encodeURIComponent(kw)}&limit=50`
     : 'https://remotive.com/api/remote-jobs?limit=50';
@@ -261,7 +358,11 @@ export async function crawlCustomCareerUrl(ctx: AdapterContext): Promise<{ total
           lowerText === 'jobs' ||
           lowerText === 'join us' ||
           lowerText === 'open positions' ||
-          lowerText === 'learn more';
+          lowerText === 'learn more' ||
+          lowerText === 'apply now' ||
+          lowerText === 'read more' ||
+          lowerText === 'see all jobs' ||
+          lowerText === 'view all';
         const looksLikeJob =
           !isNavNoise &&
           (lowerHref.includes('job') ||
