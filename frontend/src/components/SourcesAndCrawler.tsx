@@ -109,6 +109,11 @@ export function SourcesAndCrawler({
               <option value="workday">Workday (host|tenant|site)</option>
               <option value="auto">זיהוי אוטומטי לפי שם החברה</option>
               <option value="comeet">Comeet (uid:token או URL)</option>
+              <option value="alljobs">AllJobs</option>
+              <option value="jobmaster">JobMaster</option>
+              <option value="shatil">שתיל (Shatil)</option>
+              <option value="jobnet">JobNet</option>
+              <option value="gov_il">ממשלתי (Gov.il / תעסוקה)</option>
               <option value="custom_url">עמוד קריירה כללי (URL)</option>
             </select>
           </div>

@@ -642,7 +642,7 @@ export function listJobs(filters: ListJobsFilters = {}): JobPosting[] {
        LEFT JOIN application_packs ap ON ap.job_id = j.id
        ${where}
        ORDER BY j.match_score DESC, j.published_at DESC
-       LIMIT 250`,
+       LIMIT 400`,
     )
     .all(...params) as Array<Record<string, unknown>>;
 

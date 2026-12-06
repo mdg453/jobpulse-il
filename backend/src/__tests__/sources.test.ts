@@ -2,6 +2,13 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { extractAtsFromHtml, generateSlugVariants, getKnownCareerPageUrl } from '../crawlers/atsResolver.js';
 import { DEFAULT_ISRAELI_SOURCES } from '../crawlers/israeliCompanies.js';
+import {
+  parseAllJobsHtml,
+  parseGovCscItems,
+  parseJobMasterHtml,
+  parseJobNetHtml,
+  parseShatilHtml,
+} from '../crawlers/israeliPublicBoards.js';
 import { extractLinkedInExternalApplyUrl } from '../crawlers/linkedinPublic.js';
 import { parseSmartRecruitersPostings } from '../crawlers/smartrecruiters.js';
 import { isExplicitlyForeignJob, isExplicitlyStaleCardText, isWithinFreshnessWindow } from '../crawlers/types.js';
@@ -107,10 +114,85 @@ describe('ATS auto-discovery & new adapters', () => {
     assert.equal(extractLinkedInExternalApplyUrl(easyApplyOnly), null);
   });
 
-  it('has unique source ids and covers major Israeli employers', () => {
+  it('has unique source ids and covers major Israeli employers, national boards, and government portals', () => {
     const ids = DEFAULT_ISRAELI_SOURCES.map((s) => s.id);
     assert.equal(new Set(ids).size, ids.length);
     assert.ok(DEFAULT_ISRAELI_SOURCES.length >= 100);
     assert.ok(DEFAULT_ISRAELI_SOURCES.some((s) => s.atsType === 'workday'));
+    assert.ok(DEFAULT_ISRAELI_SOURCES.some((s) => s.atsType === 'alljobs'));
+    assert.ok(DEFAULT_ISRAELI_SOURCES.some((s) => s.atsType === 'jobmaster'));
+    assert.ok(DEFAULT_ISRAELI_SOURCES.some((s) => s.atsType === 'shatil'));
+    assert.ok(DEFAULT_ISRAELI_SOURCES.some((s) => s.atsType === 'jobnet'));
+    assert.ok(DEFAULT_ISRAELI_SOURCES.some((s) => s.atsType === 'gov_il' && s.identifier === 'csc'));
+    assert.ok(DEFAULT_ISRAELI_SOURCES.some((s) => s.atsType === 'gov_il' && s.identifier === 'taasuka'));
+  });
+
+  it('parses AllJobs, JobMaster, Shatil, JobNet, and Gov.il CSC fixtures with Hebrew dates', () => {
+    const allJobsHtml = `
+      <div class="open-board">
+        <h2><a href="/Search/UploadSingle.aspx?JobID=123456">רכז/ת גיוס והערכה</a></h2>
+        <span class="company-name-link">מכון אדם מילוא</span>
+        <span class="job-content-top-location">תל אביב</span>
+        <span class="job-content-top-date">לפני 3 ימים</span>
+      </div>`;
+    assert.equal(parseAllJobsHtml(allJobsHtml, 24).jobs.length, 0);
+    const aj7d = parseAllJobsHtml(allJobsHtml, 168);
+    assert.equal(aj7d.jobs.length, 1);
+    assert.equal(aj7d.jobs[0].company, 'מכון אדם מילוא');
+    assert.equal(aj7d.jobs[0].location, 'תל אביב');
+
+    const jmHtml = `
+      <article class="JobItem">
+        <a class="CardHeader" href="/jobs/checknum.asp?key=98765">פסיכולוג/ית תעסוקתי/ת</a>
+        <span class="CompanyNameLink">קינן שפי</span>
+        <span class="jobLocation">רמת גן</span>
+        <span class="jobDate">לפני 4 שעות</span>
+      </article>`;
+    const jm = parseJobMasterHtml(jmHtml, 24);
+    assert.equal(jm.jobs.length, 1);
+    assert.equal(jm.jobs[0].company, 'קינן שפי');
+
+    const shatilHtml = `
+      <div class="views-row">
+        <h3><a href="/modaot/99911">רכז/ת משאבי אנוש וגיוס</a></h3>
+        <div class="views-field-field-organization">עמותת עלם</div>
+        <div class="views-field-field-area">מרכז</div>
+        <div class="views-field-created">לפני יומיים</div>
+      </div>`;
+    const sh = parseShatilHtml(shatilHtml, 168);
+    assert.equal(sh.jobs.length, 1);
+    assert.equal(sh.jobs[0].company, 'עמותת עלם');
+
+    const jnHtml = `
+      <div class="job-item">
+        <h2><a href="/jobs?jobid=5566">מתמחה בפסיכולוגיה</a></h2>
+        <span class="companyName">חברה ציבורית</span>
+        <span class="location">ירושלים</span>
+        <span class="jobDate">היום</span>
+      </div>`;
+    const jn = parseJobNetHtml(jnHtml, 24);
+    assert.equal(jn.jobs.length, 1);
+    assert.equal(jn.jobs[0].location, 'ירושלים');
+
+    const csc = parseGovCscItems(
+      [
+        {
+          Title: 'פסיכולוג/ית מחוזי/ת',
+          UrlName: 'tender-2026-1',
+          PublishDate: new Date(Date.now() - 12 * 3600 * 1000).toISOString(),
+          Data: { OfficeName: 'משרד הבריאות', City: 'ירושלים', TenderNumber: '112233' },
+        },
+        {
+          Title: 'מכרז ישן',
+          UrlName: 'tender-old',
+          PublishDate: '2020-01-01T00:00:00Z',
+          Data: { OfficeName: 'משרד המשפטים', City: 'תל אביב' },
+        },
+      ],
+      168,
+    );
+    assert.equal(csc.jobs.length, 1);
+    assert.equal(csc.jobs[0].company, 'משרד הבריאות');
+    assert.equal(csc.jobs[0].externalId, '112233');
   });
 });

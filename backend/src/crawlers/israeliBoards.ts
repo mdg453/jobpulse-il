@@ -126,10 +126,35 @@ async function crawlDrushimWithPlaywright(queries: string[], freshnessHours: num
         await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 22000 });
         await page.waitForTimeout(2000);
 
-        // Scroll twice to trigger lazy-loaded cards
-        for (let s = 0; s < 2; s++) {
+        // Scroll 3 times and click visible "טען עוד" / "הצג עוד" buttons up to 2 times to load more cards
+        for (let s = 0; s < 3; s++) {
           await page.evaluate(() => window.scrollBy(0, 1400));
-          await page.waitForTimeout(900);
+          await page.waitForTimeout(800);
+        }
+        for (let clickRound = 0; clickRound < 2; clickRound++) {
+          const clicked = await page
+            .evaluate(() => {
+              const btns = Array.from(document.querySelectorAll('button, a.btn, [role="button"]'));
+              const target = btns.find((b) => {
+                const txt = (b.textContent || '').trim();
+                return (
+                  txt.includes('טען עוד') ||
+                  txt.includes('הצג עוד') ||
+                  txt.includes('עוד משרות') ||
+                  txt === 'עוד'
+                );
+              }) as HTMLElement | undefined;
+              if (target) {
+                target.click();
+                return true;
+              }
+              return false;
+            })
+            .catch(() => false);
+          if (!clicked) break;
+          await page.waitForTimeout(1100);
+          await page.evaluate(() => window.scrollBy(0, 1400)).catch(() => undefined);
+          await page.waitForTimeout(600);
         }
 
         const html = await page.content();
@@ -204,7 +229,7 @@ async function crawlDrushimWithPlaywright(queries: string[], freshnessHours: num
               out.push({ href, title, company, location, cardText });
             }
           }
-          return out.slice(0, 60);
+          return out.slice(0, 100);
         });
 
         totalCards += cards.length;
@@ -243,7 +268,7 @@ async function crawlDrushimWithPlaywright(queries: string[], freshnessHours: num
 }
 
 export async function crawlDrushim(ctx: AdapterContext): Promise<{ total: number; jobs: RawJob[] }> {
-  const heKeywords = ctx.searchKeywords.filter((k) => /[\u0590-\u05FF]/.test(k)).slice(0, 4);
+  const heKeywords = ctx.searchKeywords.filter((k) => /[\u0590-\u05FF]/.test(k)).slice(0, 5);
   const queries = heKeywords.length > 0 ? heKeywords : [ctx.searchKeywords[0] || ''].filter(Boolean);
   if (queries.length === 0) queries.push('');
 

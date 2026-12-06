@@ -5,6 +5,7 @@ import { crawlAmazonJobs, crawlMicrosoftCareers } from './bigTech.js';
 import { crawlComeet } from './comeet.js';
 import { crawlGreenhouse } from './greenhouse.js';
 import { crawlCustomCareerUrl, crawlDrushim, crawlRemotive, crawlSecretTelAviv } from './israeliBoards.js';
+import { crawlAllJobs, crawlGovIl, crawlJobMaster, crawlJobNet, crawlShatil } from './israeliPublicBoards.js';
 import { crawlLever } from './lever.js';
 import { crawlLinkedInPublic } from './linkedinPublic.js';
 import { crawlSmartRecruiters } from './smartrecruiters.js';
@@ -41,6 +42,16 @@ export async function runAdapter(ctx: AdapterContext): Promise<AdapterResult> {
       return crawlLinkedInPublic(ctx);
     case 'drushim':
       return crawlDrushim(ctx);
+    case 'alljobs':
+      return crawlAllJobs(ctx);
+    case 'jobmaster':
+      return crawlJobMaster(ctx);
+    case 'shatil':
+      return crawlShatil(ctx);
+    case 'jobnet':
+      return crawlJobNet(ctx);
+    case 'gov_il':
+      return crawlGovIl(ctx);
     case 'secret_tel_aviv':
       return crawlSecretTelAviv(ctx);
     case 'remotive':

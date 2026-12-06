@@ -113,7 +113,7 @@ export function deriveSearchKeywords(profile: CandidateProfile | null): string[]
   }
 
   for (const skill of (profile.skills || []).slice(0, 6)) {
-    if (enPool.length + hePool.length >= 6) break;
+    if (enPool.length + hePool.length >= 10) break;
     if (!PREFILTER_STOP_WORDS.has(skill.toLowerCase().trim())) {
       pushTerm(skill, true);
     }
@@ -122,9 +122,9 @@ export function deriveSearchKeywords(profile: CandidateProfile | null): string[]
   // Interleave English and Hebrew queries so both global/LinkedIn and local Israeli boards get coverage
   const combined: string[] = [];
   const maxLen = Math.max(enPool.length, hePool.length);
-  for (let i = 0; i < maxLen && combined.length < 6; i++) {
-    if (i < enPool.length && combined.length < 6) combined.push(enPool[i]);
-    if (i < hePool.length && combined.length < 6) combined.push(hePool[i]);
+  for (let i = 0; i < maxLen && combined.length < 10; i++) {
+    if (i < enPool.length && combined.length < 10) combined.push(enPool[i]);
+    if (i < hePool.length && combined.length < 10) combined.push(hePool[i]);
   }
 
   if (combined.length > 0) return combined;
@@ -132,6 +132,9 @@ export function deriveSearchKeywords(profile: CandidateProfile | null): string[]
   if (profile.skills[0]?.trim()) return [profile.skills[0].trim()];
   return [''];
 }
+
+const QUERY_SEARCHED_BOARDS = new Set(['linkedin', 'drushim', 'alljobs', 'jobmaster', 'jobnet']);
+const ISRAELI_BOARDS = new Set(['linkedin', 'drushim', 'alljobs', 'jobmaster', 'shatil', 'jobnet', 'gov_il', 'secret_tel_aviv']);
 
 export function preFilterByProfile(raw: RawJob, profile: CandidateProfile | null): boolean {
   if (GENERIC_CTA_TITLES.has(raw.title.toLowerCase().trim())) return false;
@@ -142,8 +145,8 @@ export function preFilterByProfile(raw: RawJob, profile: CandidateProfile | null
   const blocked = profile.preferences.blockedCompanies.map((c) => c.toLowerCase().trim()).filter(Boolean);
   if (blocked.some((b) => raw.company.toLowerCase().includes(b))) return false;
 
-  // LinkedIn and Drushim results were already fetched using the candidate's derived search queries
-  if (raw.atsType === 'linkedin' || raw.atsType === 'drushim') {
+  // Query-searched Israeli/LinkedIn boards were already queried using the candidate's derived search keywords
+  if (QUERY_SEARCHED_BOARDS.has(raw.atsType)) {
     return true;
   }
 
@@ -424,7 +427,7 @@ export async function runLiveCrawl(overrideFreshnessHours?: number): Promise<Cra
 
     const rankedCandidates = [...dedupedNew].sort((a, b) => {
       const scoreItem = (item: { raw: RawJob }) => {
-        let s = item.raw.atsType === 'drushim' || item.raw.atsType === 'linkedin' ? 5 : 0;
+        let s = ISRAELI_BOARDS.has(item.raw.atsType) ? 6 : 0;
         const hay = `${item.raw.title} ${item.raw.description.slice(0, 1200)}`.toLowerCase();
         for (const t of priorityTerms) {
           if (hay.includes(t)) s += item.raw.title.toLowerCase().includes(t) ? 3 : 1;
@@ -434,13 +437,13 @@ export async function runLiveCrawl(overrideFreshnessHours?: number): Promise<Cra
       return scoreItem(b) - scoreItem(a);
     });
 
-    // Score & summarize in batches of 5 via Gemini (or deterministic fallback)
+    // Score & summarize in batches of 8 via Gemini (or deterministic fallback)
     const nowIso = new Date().toISOString();
-    const candidatesToScore = rankedCandidates.slice(0, 100);
+    const candidatesToScore = rankedCandidates.slice(0, 180);
 
-    for (let i = 0; i < candidatesToScore.length; i += 5) {
+    for (let i = 0; i < candidatesToScore.length; i += 8) {
       if (crawlEpoch !== myEpoch) break;
-      const slice = candidatesToScore.slice(i, i + 5);
+      const slice = candidatesToScore.slice(i, i + 8);
       const scored = profile
         ? await scoreAndSummarizeJobsBatch(
             profile,

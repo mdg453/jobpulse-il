@@ -366,9 +366,9 @@ export async function parseCvAndFindGaps(
 
 משימה 1: חלץ את כל הפרטים הקיימים במדויק מתוך קורות החיים (אל תמציא פרטים שלא כתובים!).
 משימה 2: הפק מונחי חיפוש מדויקים ללוחות דרושים בישראל ובעולם (גם בעברית וגם באנגלית) כדי שנוכל לחפש ולסנן משרות עבור המועמד/ת ללא תלות בשפת קורות החיים:
-  - searchQueriesHe: 2-4 ביטויי חיפוש קצרים בעברית (1-3 מילים כל אחד, כגון "פסיכולוגיה תעסוקתית", "מיון והערכה", "משאבי אנוש" או לתחום אחר "מנהלת שיווק" — לעולם לא משפטים ארוכים).
-  - searchQueriesEn: 2-4 ביטויי חיפוש קצרים באנגלית (1-3 מילים כל אחד, כגון "Organizational Psychology", "Talent Assessment", "HR Specialist", "People Operations").
-  - matchKeywords: 12-25 מילות מפתח מקצועיות דו-לשוניות (בעברית ובאנגלית) של תפקידים קרובים, מיומנויות ומילים נרדפות, כדי שמנוע ההתאמה יזהה משרות רלוונטיות גם כשלוח המשרות כתוב באנגלית וקורות החיים בעברית (ולהפך).
+  - searchQueriesHe: 4-6 ביטויי חיפוש קצרים בעברית (1-3 מילים כל אחד) המשלבים התמחות מדויקת וגם מונחים רחבים נפוצים בישראל (כגון "פסיכולוגיה תעסוקתית", "פסיכולוג", "מיון והערכה", "משאבי אנוש", "רכזת גיוס" — לעולם לא משפטים ארוכים).
+  - searchQueriesEn: 4-6 ביטויי חיפוש קצרים באנגלית (1-3 מילים כל אחד, כגון "Organizational Psychology", "Talent Assessment", "HR Specialist", "Recruiter", "People Operations").
+  - matchKeywords: 15-25 מילות מפתח מקצועיות דו-לשוניות (בעברית ובאנגלית) של תפקידים קרובים, מיומנויות ומילים נרדפות, כדי שמנוע ההתאמה יזהה משרות רלוונטיות גם כשלוח המשרות כתוב באנגלית וקורות החיים בעברית (ולהפך).
 משימה 3: בדוק מה חסר או לא ברור בקורות החיים כדי שנוכל:
   א) להחליט במדויק אילו משרות מה-24 שעות האחרונות רלוונטיות (למשל: ציפיות שכר ברוטו בש"ח, העדפת היברידי/מרחוק/משרד, אזורים מועדפים בארץ, תפקידי יעד מדויקים אם יש כמה כיוונים, רמת בכירות, תעשיות/חברות לחסימה כולל חברה נוכחית, תנאי סף/deal breakers).
   ב) למלא אוטומטית טפסי הגשה ב-ATS (כגון: זמינות/הודעה מוקדמת, קישור LinkedIn/Portfolio אם חסר ורלוונטי, אישור עבודה/דרכון, שפות).
@@ -1114,9 +1114,9 @@ ${JSON.stringify({
 })}
 
 הנחיות קריטיות:
-- searchQueriesHe: 2-4 ביטויים קצרים בעברית (1-3 מילים כל אחד) שאיתם מחפשים משרות בישראל (לעולם לא משפטים ארוכים).
-- searchQueriesEn: 2-4 ביטויים קצרים באנגלית (1-3 מילים כל אחד) של התפקידים המקבילים בישראל (כדי למצוא משרות ב-LinkedIn Israel ובחברות הייטק/גלובליות).
-- matchKeywords: 12-25 מילות מפתח מקצועיות באנגלית ובעברית (תפקידים קרובים, מילים נרדפות ומיומנויות).
+- searchQueriesHe: 4-6 ביטויים קצרים בעברית (1-3 מילים כל אחד) המשלבים התמחות מדויקת וגם חיפושים רחבים ונפוצים בלוחות בישראל (כמו Drushim, AllJobs, JobMaster, שתיל — לעולם לא משפטים ארוכים).
+- searchQueriesEn: 4-6 ביטויים קצרים באנגלית (1-3 מילים כל אחד) של התפקידים המקבילים בישראל (כדי למצוא משרות ב-LinkedIn Israel ובחברות הייטק/גלובליות).
+- matchKeywords: 15-25 מילות מפתח מקצועיות באנגלית ובעברית (תפקידים קרובים, מילים נרדפות ומיומנויות).
 
 החזר JSON בדיוק במבנה:
 {
@@ -1128,10 +1128,10 @@ ${JSON.stringify({
     try {
       const res = await callGeminiJson<BilingualSearchResponse>(prompt);
       if (Array.isArray(res.searchQueriesHe) && res.searchQueriesHe.length > 0) {
-        queriesHe = res.searchQueriesHe.map((s) => String(s).trim()).filter(Boolean).slice(0, 5);
+        queriesHe = res.searchQueriesHe.map((s) => String(s).trim()).filter(Boolean).slice(0, 6);
       }
       if (Array.isArray(res.searchQueriesEn) && res.searchQueriesEn.length > 0) {
-        queriesEn = res.searchQueriesEn.map((s) => String(s).trim()).filter(Boolean).slice(0, 5);
+        queriesEn = res.searchQueriesEn.map((s) => String(s).trim()).filter(Boolean).slice(0, 6);
       }
       if (Array.isArray(res.matchKeywords) && res.matchKeywords.length > 0) {
         matchKeywords = res.matchKeywords.map((s) => String(s).trim()).filter(Boolean).slice(0, 30);

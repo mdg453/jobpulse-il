@@ -3,6 +3,7 @@ import {
   fetchWithTimeout,
   inferWorkModel,
   isWithinFreshnessWindow,
+  USER_AGENT,
   type AdapterContext,
   type RawJob,
 } from './types.js';
@@ -112,50 +113,218 @@ export async function resolveLinkedInExternalApplyUrl(externalId: string): Promi
 function selectBalancedLinkedInQueries(keywords: string[]): string[] {
   const clean = Array.from(new Set(keywords.map((k) => k.trim()).filter(Boolean)));
   if (clean.length === 0) return ['Software Engineer'];
-  const he = clean.find((k) => /[\u0590-\u05FF]/.test(k));
-  const en = clean.find((k) => !/[\u0590-\u05FF]/.test(k));
-  const combined = [en, he].filter((x): x is string => Boolean(x));
-  return combined.length > 0 ? combined : clean.slice(0, 2);
+  const he = clean.filter((k) => /[\u0590-\u05FF]/.test(k)).slice(0, 2);
+  const en = clean.filter((k) => !/[\u0590-\u05FF]/.test(k)).slice(0, 2);
+  const combined: string[] = [];
+  for (let i = 0; i < 2 && combined.length < 3; i++) {
+    if (i < en.length && combined.length < 3) combined.push(en[i]);
+    if (i < he.length && combined.length < 3) combined.push(he[i]);
+  }
+  return combined.length > 0 ? combined : clean.slice(0, 3);
+}
+
+function hasLinkedInAuthOrCaptcha(html: string): boolean {
+  const lower = html.toLowerCase();
+  return (
+    lower.includes('/authwall') ||
+    lower.includes('/checkpoint') ||
+    lower.includes('g-recaptcha') ||
+    lower.includes('cf-turnstile') ||
+    lower.includes('verify you are human') ||
+    lower.includes('security verification')
+  );
+}
+
+async function crawlLinkedInWithPlaywright(
+  queries: string[],
+  location: string,
+  tprSeconds: number,
+  freshnessHours: number,
+): Promise<{ total: number; jobs: RawJob[]; blockedReason?: string }> {
+  const { chromium } = await import('playwright');
+  const browser = await chromium.launch({ headless: true });
+  const allJobs: RawJob[] = [];
+  const seenUrls = new Set<string>();
+  let total = 0;
+  let blockedReason: string | undefined;
+
+  try {
+    const context = await browser.newContext({
+      locale: 'en-US',
+      userAgent: USER_AGENT,
+      viewport: { width: 1280, height: 900 },
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(15000);
+
+    for (const kw of queries) {
+      const searchUrl = `https://www.linkedin.com/jobs/search?keywords=${encodeURIComponent(
+        kw,
+      )}&location=${encodeURIComponent(location)}&f_TPR=r${tprSeconds}`;
+
+      try {
+        await page.goto(searchUrl, { waitUntil: 'domcontentloaded', timeout: 22000 });
+        await page.waitForTimeout(2500);
+
+        const currentUrl = page.url();
+        const htmlInitial = await page.content();
+        if (currentUrl.includes('/authwall') || currentUrl.includes('/uas/login') || hasLinkedInAuthOrCaptcha(htmlInitial)) {
+          blockedReason = 'LinkedIn הציג דרישת התחברות / אימות אנושי — דילוג בטוח';
+          break;
+        }
+
+        // Gentle scroll twice to reveal more public cards
+        for (let s = 0; s < 2; s++) {
+          await page.evaluate(() => window.scrollBy(0, 1200)).catch(() => undefined);
+          await page.waitForTimeout(800);
+        }
+
+        const html = await page.content();
+        if (hasLinkedInAuthOrCaptcha(html)) {
+          blockedReason = 'LinkedIn הציג דרישת התחברות / אימות אנושי — דילוג בטוח';
+          break;
+        }
+
+        const parsed = parseLinkedInPublicCards(html, freshnessHours);
+        total += parsed.total;
+        for (const job of parsed.jobs) {
+          if (!seenUrls.has(job.url)) {
+            seenUrls.add(job.url);
+            allJobs.push(job);
+          }
+        }
+        await page.waitForTimeout(1500);
+      } catch {
+        // try next query
+      }
+    }
+
+    return { total, jobs: allJobs, blockedReason };
+  } finally {
+    await browser.close().catch(() => undefined);
+  }
 }
 
 export async function crawlLinkedInPublic(ctx: AdapterContext): Promise<{ total: number; jobs: RawJob[] }> {
   const queries = selectBalancedLinkedInQueries(ctx.searchKeywords);
+  const location = ctx.source.identifier || 'Israel';
   const tprSeconds = Math.max(86400, Math.round((ctx.freshnessHours || 24) * 3600));
   const allJobs: RawJob[] = [];
   const seenUrls = new Set<string>();
   let total = 0;
+  let rateLimited = false;
+  const unresolvedForPlaywright: string[] = [];
 
   for (const kw of queries) {
-    const endpoint = `https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=${encodeURIComponent(
+    let querySucceeded = false;
+
+    // Tier 1: Public SSR Search Page with browser navigation headers (less throttled than guest API)
+    const ssrUrl = `https://www.linkedin.com/jobs/search?keywords=${encodeURIComponent(
       kw,
-    )}&location=${encodeURIComponent(ctx.source.identifier || 'Israel')}&f_TPR=r${tprSeconds}&start=0`;
+    )}&location=${encodeURIComponent(location)}&f_TPR=r${tprSeconds}&position=1&pageNum=0`;
 
-    const res = await fetchWithTimeout(endpoint, {
-      headers: { 'Accept-Language': 'en-US,en;q=0.9,he;q=0.8' },
-    });
-
-    if (res.status === 429 || res.status === 999 || res.status === 403) {
-      // Keep whatever we already collected from earlier queries instead of failing the whole source
-      if (allJobs.length > 0) break;
-      throw new Error(`LinkedIn הגביל זמנית סריקה ציבורית (HTTP ${res.status}) — ינסה שוב בסריקה הבאה`);
+    try {
+      const ssrRes = await fetchWithTimeout(ssrUrl, {
+        headers: {
+          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          'Accept-Language': 'en-US,en;q=0.9,he;q=0.8',
+          'Sec-Fetch-Dest': 'document',
+          'Sec-Fetch-Mode': 'navigate',
+          'Upgrade-Insecure-Requests': '1',
+        },
+      });
+      if (ssrRes.ok) {
+        const html = await ssrRes.text();
+        if (hasLinkedInAuthOrCaptcha(html)) {
+          throw new Error('LinkedIn הציג דרישת התחברות / אימות אנושי — דילוג בטוח');
+        }
+        const parsed = parseLinkedInPublicCards(html, ctx.freshnessHours);
+        if (parsed.jobs.length > 0) {
+          total += parsed.total;
+          for (const job of parsed.jobs) {
+            if (!seenUrls.has(job.url)) {
+              seenUrls.add(job.url);
+              allJobs.push(job);
+            }
+          }
+          querySucceeded = true;
+        }
+      } else if (ssrRes.status === 429 || ssrRes.status === 999 || ssrRes.status === 403) {
+        rateLimited = true;
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message.includes('אימות אנושי')) throw err;
     }
-    if (!res.ok) {
-      throw new Error(`LinkedIn HTTP ${res.status}`);
+
+    // Tier 2: Guest API with backoff & page 2 (start=0, 25)
+    if (!querySucceeded) {
+      await new Promise((r) => setTimeout(r, 2500));
+      for (const start of [0, 25]) {
+        const endpoint = `https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=${encodeURIComponent(
+          kw,
+        )}&location=${encodeURIComponent(location)}&f_TPR=r${tprSeconds}&start=${start}`;
+
+        try {
+          const res = await fetchWithTimeout(endpoint, {
+            headers: { 'Accept-Language': 'en-US,en;q=0.9,he;q=0.8' },
+          });
+          if (res.status === 429 || res.status === 999 || res.status === 403) {
+            rateLimited = true;
+            break;
+          }
+          if (!res.ok) break;
+          const html = await res.text();
+          if (hasLinkedInAuthOrCaptcha(html)) {
+            throw new Error('LinkedIn הציג דרישת התחברות / אימות אנושי — דילוג בטוח');
+          }
+          const parsed = parseLinkedInPublicCards(html, ctx.freshnessHours);
+          if (parsed.jobs.length > 0) {
+            querySucceeded = true;
+            total += parsed.total;
+            for (const job of parsed.jobs) {
+              if (!seenUrls.has(job.url)) {
+                seenUrls.add(job.url);
+                allJobs.push(job);
+              }
+            }
+          }
+          if (parsed.total < 10) break;
+          await new Promise((r) => setTimeout(r, 1500));
+        } catch (err) {
+          if (err instanceof Error && err.message.includes('אימות אנושי')) throw err;
+          break;
+        }
+      }
     }
 
-    const html = await res.text();
-    if (html.includes('/authwall') || html.includes('captcha')) {
-      throw new Error('LinkedIn הציג דרישת התחברות / אימות אנושי — דילוג בטוח');
-    }
-
-    const parsed = parseLinkedInPublicCards(html, ctx.freshnessHours);
-    total += parsed.total;
-    for (const job of parsed.jobs) {
-      if (seenUrls.has(job.url)) continue;
-      seenUrls.add(job.url);
-      allJobs.push(job);
+    if (!querySucceeded) {
+      unresolvedForPlaywright.push(kw);
     }
     await new Promise((r) => setTimeout(r, 2500));
+  }
+
+  // Tier 3: Playwright public search fallback when Node fetch hits edge WAF / 429
+  if (allJobs.length === 0 && unresolvedForPlaywright.length > 0) {
+    const pw = await crawlLinkedInWithPlaywright(
+      unresolvedForPlaywright,
+      location,
+      tprSeconds,
+      ctx.freshnessHours,
+    );
+    total += pw.total;
+    for (const job of pw.jobs) {
+      if (!seenUrls.has(job.url)) {
+        seenUrls.add(job.url);
+        allJobs.push(job);
+      }
+    }
+    if (allJobs.length === 0 && pw.blockedReason) {
+      throw new Error(pw.blockedReason);
+    }
+  }
+
+  if (allJobs.length === 0 && rateLimited) {
+    throw new Error('LinkedIn הגביל זמנית סריקה ציבורית (HTTP 429) — ינסה שוב בסריקה הבאה');
   }
 
   // Enrich a few LinkedIn jobs with public description (slowly, to avoid HTTP 429 rate limiting)

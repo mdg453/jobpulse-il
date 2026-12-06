@@ -183,6 +183,11 @@ export function JobFeed({
                 <option value="microsoft_careers">Microsoft</option>
                 <option value="linkedin">LinkedIn</option>
                 <option value="drushim">Drushim</option>
+                <option value="alljobs">AllJobs</option>
+                <option value="jobmaster">JobMaster</option>
+                <option value="shatil">שתיל (Shatil)</option>
+                <option value="jobnet">JobNet</option>
+                <option value="gov_il">ממשלתי / שירות המדינה</option>
                 <option value="secret_tel_aviv">Secret Tel Aviv</option>
                 <option value="remotive">Remotive</option>
               </select>
