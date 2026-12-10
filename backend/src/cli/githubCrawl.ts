@@ -28,6 +28,7 @@ export interface SnapshotJob {
 
 export interface JobsSnapshot {
   generatedAt: string;
+  freshnessHours: number;
   run: CrawlRun;
   sources: CompanySource[];
   jobs: SnapshotJob[];
@@ -77,9 +78,20 @@ async function crawlSource(source: CompanySource, freshnessHours: number): Promi
       'Data',
       'HR',
       'Recruiter',
+      'Psychology',
+      'Research',
+      'Biology',
+      'Marketing',
+      'Finance',
       'משאבי אנוש',
       'פסיכולוגיה',
       'גיוס',
+      'מחקר',
+      'מעבדה',
+      'ביולוגיה',
+      'שיווק',
+      'חינוך',
+      'טיפול',
     ],
   };
 
@@ -128,7 +140,7 @@ async function crawlSource(source: CompanySource, freshnessHours: number): Promi
 
 async function main() {
   const startedAt = new Date().toISOString();
-  const freshnessHours = Number(process.env.FRESHNESS_HOURS || 48);
+  const freshnessHours = Number(process.env.FRESHNESS_HOURS || 168);
   const nowIso = startedAt;
 
   const sources: CompanySource[] = DEFAULT_ISRAELI_SOURCES.map((s) => ({
@@ -209,11 +221,12 @@ async function main() {
   });
 
   collected.sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt));
-  const capped = collected.slice(0, 500);
+  const capped = collected.slice(0, 2500);
   const finishedAt = new Date().toISOString();
 
   const snapshot: JobsSnapshot = {
     generatedAt: finishedAt,
+    freshnessHours,
     run: {
       id: uuidv4(),
       startedAt,

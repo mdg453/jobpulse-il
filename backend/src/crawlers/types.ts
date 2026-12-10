@@ -134,7 +134,7 @@ export function isExplicitlyStaleCardText(text: string, maxDays = 2): boolean {
   const dayMatch = lower.match(/(\d+)\s+days?\s+ago/);
   if (dayMatch && Number(dayMatch[1]) > maxDays) return true;
   const weekMatch = lower.match(/(\d+)\s+weeks?\s+ago/);
-  if (weekMatch && Number(weekMatch[1]) >= 1) return true;
+  if (weekMatch && Number(weekMatch[1]) * 7 > maxDays) return true;
   return false;
 }
 

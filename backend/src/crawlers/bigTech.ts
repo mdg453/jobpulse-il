@@ -159,7 +159,7 @@ async function crawlMicrosoftCareersLegacy(ctx: AdapterContext): Promise<{ total
   const pw = await crawlCareerPageWithPlaywright(
     'https://apply.careers.microsoft.com/careers?location=Israel',
     'Microsoft',
-    { requireIsraelInText: true },
+    { requireIsraelInText: true, freshnessHours: ctx.freshnessHours },
   );
   return { total: pw.jobs.length, jobs: pw.jobs };
 }

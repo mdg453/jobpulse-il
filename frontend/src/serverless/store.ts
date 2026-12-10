@@ -19,6 +19,7 @@ import {
   parseCvAndFindGapsBrowser,
   scoreAndSummarizeJobsBrowser,
 } from './geminiBrowser';
+import { runLiveBrowserCrawl, type LiveCrawledJob } from './liveBrowserCrawl';
 
 const KEYS = {
   profile: 'jobpulse_sl_profile',
@@ -227,33 +228,62 @@ export async function sendChatServerless(message: string) {
 
 interface SnapshotPayload {
   generatedAt: string;
+  freshnessHours?: number;
   run: CrawlRun;
   sources: CompanySource[];
-  jobs: Array<{
-    id: string;
-    dedupKey: string;
-    externalId: string;
-    source: string;
-    atsType: JobPosting['atsType'];
-    company: string;
-    title: string;
-    location: string;
-    workModel: JobPosting['workModel'];
-    publishedAt: string;
-    firstSeenAt: string;
-    isExactTimestamp: boolean;
-    url: string;
-    applyUrl: string;
-    applyEmail?: string;
-    description: string;
-  }>;
+  jobs: LiveCrawledJob[];
 }
 
-export async function loadSnapshotAndScore(forceRescore = false): Promise<{
+const SL_STOP_WORDS = new Set([
+  'of', 'in', 'and', 'for', 'the', 'with', 'to', 'at', 'or', 'by', 'on', 'as', 'is', 'an',
+  'של', 'על', 'עם', 'את', 'או', 'בענף', 'תואר', 'שני', 'ראשון', 'ברמה', 'גבוהה', 'שפה',
+  'office', 'microsoft', 'level', 'entry', 'specialist', 'junior', 'senior',
+  'מנהל', 'מנהלת', 'ניהול', 'צוות', 'תפקיד', 'משרה', 'עבודה',
+  'רכז', 'רכזת', 'דרוש', 'דרושה', 'דרושים', 'ישראל', 'תל', 'אביב',
+  'manager', 'team', 'lead', 'role', 'position', 'coordinator', 'intern', 'student', 'partner',
+]);
+
+const SL_HEBREW_PREFIXES = new Set(['ב', 'ל', 'ה', 'מ', 'ו', 'ש', 'כ']);
+
+function stripHebrewPrefixSl(word: string): string {
+  return /^[\u0590-\u05FF]{4,}$/.test(word) && SL_HEBREW_PREFIXES.has(word[0]) ? word.slice(1) : word;
+}
+
+function buildBrowserKeywordTerms(profile: CandidateProfile | null): string[] {
+  if (!profile) return [];
+  const raw = [
+    ...(profile.preferences.matchKeywords || []),
+    ...(profile.preferences.searchQueriesEn || []),
+    ...(profile.preferences.searchQueriesHe || []),
+    ...(profile.preferences.targetRoles || []),
+    profile.currentTitle || '',
+    ...(profile.skills.slice(0, 15) || []),
+  ];
+  const terms = new Set<string>();
+  for (const phrase of raw) {
+    const clean = phrase.toLowerCase().trim();
+    if (clean.length >= 2 && !SL_STOP_WORDS.has(clean)) terms.add(clean);
+    for (const tok of clean.split(/[\s,;/|()]+/)) {
+      const w = tok.trim();
+      if (w.length < 2 || SL_STOP_WORDS.has(w)) continue;
+      terms.add(w);
+      const stripped = stripHebrewPrefixSl(w);
+      if (stripped.length >= 3 && !SL_STOP_WORDS.has(stripped)) terms.add(stripped);
+    }
+  }
+  return Array.from(terms);
+}
+
+export async function loadSnapshotAndScore(
+  forceRescore = false,
+  options?: { hoursFilter?: number; liveCrawl?: boolean; onProgress?: (msg: string) => void },
+): Promise<{
   jobs: JobPosting[];
   sources: CompanySource[];
   runs: CrawlRun[];
   generatedAt: string | null;
+  liveCrawledSources: number;
+  newJobsAdded: number;
 }> {
   const baseUrl = import.meta.env.BASE_URL || './';
   const snapshotUrl = `${baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`}data/jobs-snapshot.json?t=${Date.now()}`;
@@ -278,16 +308,53 @@ export async function loadSnapshotAndScore(forceRescore = false): Promise<{
   const { profile } = getServerlessProfileBundle();
   const settings = getServerlessSettings();
   const apiKey = getServerlessGeminiKey();
+  const targetHours = options?.hoursFilter ?? settings.freshnessHours ?? 24;
 
-  if (snapshot) {
+  const sourcesList = snapshot?.sources?.length ? snapshot.sources : readJson<CompanySource[]>(KEYS.sources, []);
+  if (snapshot?.sources?.length) {
     writeJson(KEYS.sources, snapshot.sources);
+  }
+  if (snapshot) {
     const runs = readJson<CrawlRun[]>(KEYS.runs, []);
     if (!runs.some((r) => r.id === snapshot!.run.id)) {
       writeJson(KEYS.runs, [snapshot.run, ...runs].slice(0, 15));
     }
+  }
 
-    const toScore: SnapshotPayload['jobs'] = [];
-    for (const raw of snapshot.jobs) {
+  let liveCrawledSources = 0;
+  let liveJobs: LiveCrawledJob[] = [];
+  if (options?.liveCrawl && sourcesList.length > 0) {
+    const liveRes = await runLiveBrowserCrawl(
+      sourcesList,
+      targetHours,
+      settings.includeRemoteGlobal,
+      options.onProgress,
+    );
+    liveCrawledSources = liveRes.crawledSources;
+    liveJobs = liveRes.jobs;
+  }
+
+  const combinedCandidates: LiveCrawledJob[] = [];
+  const batchKeys = new Set<string>();
+  const batchUrls = new Set<string>();
+  for (const raw of [...liveJobs, ...(snapshot?.jobs || [])]) {
+    const normUrl = raw.url.split('?')[0].replace(/\/+$/, '').toLowerCase();
+    if (batchKeys.has(raw.dedupKey) || (normUrl && batchUrls.has(normUrl))) continue;
+    batchKeys.add(raw.dedupKey);
+    if (normUrl) batchUrls.add(normUrl);
+    combinedCandidates.push(raw);
+  }
+
+  let newJobsAdded = 0;
+  if (combinedCandidates.length > 0) {
+    const cutoffMs = targetHours > 0 ? Date.now() - targetHours * 3600 * 1000 : 0;
+    const toScore: LiveCrawledJob[] = [];
+    for (const raw of combinedCandidates) {
+      if (cutoffMs > 0) {
+        const pubMs = Date.parse(raw.publishedAt);
+        const seenMs = Date.parse(raw.firstSeenAt);
+        if (pubMs < cutoffMs && (raw.isExactTimestamp || seenMs < cutoffMs)) continue;
+      }
       const existing = byDedup.get(raw.dedupKey);
       const normUrl = raw.url.split('?')[0].replace(/\/+$/, '').toLowerCase();
       if ((!existing && !existingUrlSet.has(normUrl)) || forceRescore) {
@@ -297,33 +364,26 @@ export async function loadSnapshotAndScore(forceRescore = false): Promise<{
 
     // Stage 1: Filter out blocked companies & require >= 1 keyword hit when profile has keywords (before Stage 2 Gemini)
     const blocked = (profile?.preferences.blockedCompanies || []).map((b) => b.toLowerCase().trim()).filter(Boolean);
-    const keywords = [
-      ...(profile?.preferences.matchKeywords || []),
-      ...(profile?.preferences.searchQueriesEn || []),
-      ...(profile?.preferences.searchQueriesHe || []),
-      ...(profile?.preferences.targetRoles || []),
-      profile?.currentTitle || '',
-      ...(profile?.skills.slice(0, 15) || []),
-    ]
-      .join(' ')
-      .toLowerCase()
-      .split(/[\s,;/|()]+/)
-      .filter((w) => w.length >= 2);
+    const keywords = buildBrowserKeywordTerms(profile);
 
     const prioritized = toScore
       .filter((j) => !blocked.some((b) => j.company.toLowerCase().includes(b)))
       .map((j) => {
-        const hay = `${j.title} ${j.description.slice(0, 1200)}`.toLowerCase();
-        const hits = keywords.filter((kw) => hay.includes(kw)).length;
+        const titleLower = j.title.toLowerCase();
+        const hay = `${titleLower} ${j.description.slice(0, 1400).toLowerCase()}`;
+        const hits = keywords.filter((kw) => titleLower.includes(kw) || hay.includes(kw)).length;
         return { j, hits };
       })
       .filter((x) => keywords.length === 0 || x.hits > 0)
       .sort((a, b) => b.hits - a.hits)
-      .slice(0, 60)
+      .slice(0, 120)
       .map((x) => x.j);
 
     for (let i = 0; i < prioritized.length; i += 8) {
       const batch = prioritized.slice(i, i + 8);
+      options?.onProgress?.(
+        `שלב 2: מנתח התאמה עבור ${Math.min(i + batch.length, prioritized.length)}/${prioritized.length} משרות חדשות...`,
+      );
       const scored = await scoreAndSummarizeJobsBrowser(
         profile,
         batch.map((b, idx) => ({
@@ -340,6 +400,7 @@ export async function loadSnapshotAndScore(forceRescore = false): Promise<{
       batch.forEach((raw, idx) => {
         const s = scored[idx];
         const prev = byDedup.get(raw.dedupKey);
+        if (!prev) newJobsAdded++;
         byDedup.set(raw.dedupKey, {
           ...raw,
           id: prev?.id || raw.id,
@@ -363,13 +424,39 @@ export async function loadSnapshotAndScore(forceRescore = false): Promise<{
   const finalJobs = Array.from(byDedup.values()).sort(
     (a, b) => b.matchScore - a.matchScore || Date.parse(b.publishedAt) - Date.parse(a.publishedAt),
   );
-  writeJson(KEYS.jobs, finalJobs.slice(0, 250));
+  writeJson(KEYS.jobs, finalJobs.slice(0, 800));
 
   return {
     jobs: finalJobs,
     sources: readJson<CompanySource[]>(KEYS.sources, []),
     runs: readJson<CrawlRun[]>(KEYS.runs, []),
     generatedAt: snapshot?.generatedAt || null,
+    liveCrawledSources,
+    newJobsAdded,
+  };
+}
+
+export async function runServerlessLiveScan(
+  hours: number,
+  onProgress?: (msg: string) => void,
+): Promise<{
+  dispatched: boolean;
+  liveCrawledSources: number;
+  newJobsAdded: number;
+  totalMatching: number;
+}> {
+  updateServerlessSettings({ freshnessHours: hours });
+  const dispatched = await triggerCloudCrawlDispatch().catch(() => false);
+  const result = await loadSnapshotAndScore(false, {
+    hoursFilter: hours,
+    liveCrawl: true,
+    onProgress,
+  });
+  return {
+    dispatched,
+    liveCrawledSources: result.liveCrawledSources,
+    newJobsAdded: result.newJobsAdded,
+    totalMatching: result.jobs.length,
   };
 }
 

@@ -24,10 +24,10 @@ import {
   loadSnapshotAndScore,
   preparePackServerless,
   resetServerlessHistory,
+  runServerlessLiveScan,
   sendChatServerless,
   setJobDecisionServerless,
   setJobStatusServerless,
-  triggerCloudCrawlDispatch,
   updateServerlessSettings,
   uploadCvServerless,
 } from '../serverless/store';
@@ -40,6 +40,7 @@ export type AppMode = 'backend' | 'serverless';
 
 let resolvedMode: AppMode | null = null;
 let unreachableBackendUrl: string | null = null;
+let lastSyncedServerlessHours = 0;
 
 export function getUnreachableBackendUrl(): string | null {
   return unreachableBackendUrl;
@@ -244,8 +245,9 @@ export const api = {
       }>('/api/profile/reset-history', { method: 'POST' });
     }
     resetServerlessHistory();
-    await triggerCloudCrawlDispatch().catch(() => false);
-    const snap = await loadSnapshotAndScore(true);
+    lastSyncedServerlessHours = 0;
+    const scanRes = await runServerlessLiveScan(getServerlessSettings().freshnessHours || 24);
+    lastSyncedServerlessHours = getServerlessSettings().freshnessHours || 24;
     return {
       ok: true,
       deletedJobs: 0,
@@ -253,7 +255,7 @@ export const api = {
       deletedRuns: 0,
       crawlStarted: true,
       profile: getServerlessProfileBundle().profile,
-      snapCount: snap.jobs.length,
+      snapCount: scanRes.totalMatching,
     };
   },
 
@@ -302,7 +304,12 @@ export const api = {
       if (params.onlyRelevant) qs.set('onlyRelevant', 'true');
       return apiFetch<{ jobs: JobPosting[] }>(`/api/jobs?${qs.toString()}`);
     }
-    return { jobs: listJobsServerless(params.hours ?? 24) };
+    const targetHours = params.hours ?? 24;
+    if (targetHours === 0 || targetHours > lastSyncedServerlessHours) {
+      await loadSnapshotAndScore(false, { hoursFilter: targetHours });
+      lastSyncedServerlessHours = targetHours === 0 ? 168 : Math.max(lastSyncedServerlessHours, targetHours);
+    }
+    return { jobs: listJobsServerless(targetHours) };
   },
 
   getJobDetail: async (id: string) => {
@@ -364,20 +371,23 @@ export const api = {
     return preparePackServerless(id);
   },
 
-  runCrawl: async (freshnessHours?: number) => {
+  runCrawl: async (freshnessHours?: number, onProgress?: (msg: string) => void) => {
     const mode = await detectAppMode();
     if (mode === 'backend') {
-      return apiFetch<{ started: boolean }>('/api/crawl/run', {
+      return apiFetch<{ started: boolean; liveCrawledSources?: number; newJobsAdded?: number }>('/api/crawl/run', {
         method: 'POST',
         body: freshnessHours !== undefined ? JSON.stringify({ freshnessHours }) : undefined,
       });
     }
-    if (freshnessHours !== undefined) {
-      updateServerlessSettings({ freshnessHours });
-    }
-    const dispatched = await triggerCloudCrawlDispatch().catch(() => false);
-    await loadSnapshotAndScore(false);
-    return { started: true, dispatched };
+    const targetHours = freshnessHours ?? getServerlessSettings().freshnessHours ?? 24;
+    const scanRes = await runServerlessLiveScan(targetHours, onProgress);
+    lastSyncedServerlessHours = Math.max(lastSyncedServerlessHours, targetHours);
+    return {
+      started: true,
+      dispatched: scanRes.dispatched,
+      liveCrawledSources: scanRes.liveCrawledSources,
+      newJobsAdded: scanRes.newJobsAdded,
+    };
   },
 
   getCrawlRuns: async () => {
@@ -486,7 +496,7 @@ export const api = {
         body: JSON.stringify({ hours }),
       });
     }
-    const snap = await loadSnapshotAndScore(true);
+    const snap = await loadSnapshotAndScore(true, { hoursFilter: hours });
     return {
       rescored: snap.jobs.length,
       usedGemini: Boolean(getServerlessGeminiKey()),

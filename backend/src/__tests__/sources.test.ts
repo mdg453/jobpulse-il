@@ -104,6 +104,9 @@ describe('ATS auto-discovery & new adapters', () => {
     assert.equal(isExplicitlyStaleCardText('Software Engineer Posted a month ago', 2), true);
     assert.equal(isExplicitlyStaleCardText('Software Engineer Posted 19 days ago', 2), true);
     assert.equal(isExplicitlyStaleCardText('Software Engineer Posted 1 day ago', 2), false);
+    assert.equal(isExplicitlyStaleCardText('Posted 5 days ago', 2), true);
+    assert.equal(isExplicitlyStaleCardText('Posted 5 days ago', 7), false);
+    assert.equal(isExplicitlyStaleCardText('Posted 1 week ago', 7), false);
   });
 
   it('extracts external ATS apply URLs from LinkedIn jobPosting HTML', () => {

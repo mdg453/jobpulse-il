@@ -527,7 +527,9 @@ export async function crawlCustomCareerUrl(ctx: AdapterContext): Promise<{ total
   }
 
   // Fallback: render JS-heavy career portal with Playwright Chromium
-  const pw = await crawlCareerPageWithPlaywright(ctx.source.url, ctx.source.name);
+  const pw = await crawlCareerPageWithPlaywright(ctx.source.url, ctx.source.name, {
+    freshnessHours: ctx.freshnessHours,
+  });
   const merged = pw.jobs.length > 0 ? pw.jobs : staticJobs;
   return { total: merged.length, jobs: merged.slice(0, 45) };
 }

@@ -41,12 +41,12 @@ jobs:
         run: |
           mkdir -p frontend/public/data
           if curl -fsSL --max-time 15 "$PREVIOUS_SNAPSHOT_URL" -o frontend/public/data/jobs-snapshot.json \
-            && node -e "const d = JSON.parse(require('fs').readFileSync('frontend/public/data/jobs-snapshot.json','utf8')); if (!Array.isArray(d.jobs)) process.exit(1);"; then
+            && node -e "const d = JSON.parse(require('fs').readFileSync('frontend/public/data/jobs-snapshot.json','utf8')); if (!Array.isArray(d.jobs) || (d.freshnessHours || 0) < 168) process.exit(1);"; then
             echo "Reused existing live snapshot for fast UI deploy."
             echo "reused=true" >> "$GITHUB_OUTPUT"
           else
             rm -f frontend/public/data/jobs-snapshot.json
-            echo "No live snapshot found yet — falling back to full crawl."
+            echo "No live 7-day snapshot found yet — falling back to full crawl."
             echo "reused=false" >> "$GITHUB_OUTPUT"
           fi
 
@@ -54,11 +54,11 @@ jobs:
         if: github.event_name != 'push' || steps.reuse_snapshot.outputs.reused != 'true'
         run: npm --prefix backend ci
 
-      - name: Crawl live 24h-48h Israeli & remote jobs snapshot
+      - name: Crawl live 7-day Israeli & remote jobs snapshot
         if: github.event_name != 'push' || steps.reuse_snapshot.outputs.reused != 'true'
         timeout-minutes: 6
         env:
-          FRESHNESS_HOURS: "48"
+          FRESHNESS_HOURS: "168"
           PREVIOUS_SNAPSHOT_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/data/jobs-snapshot.json
         run: npm --prefix backend run crawl:snapshot
 

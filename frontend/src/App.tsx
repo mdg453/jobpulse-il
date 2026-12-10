@@ -131,14 +131,22 @@ export function App() {
   }, [crawlerRunning, loadAll]);
 
   async function handleTriggerCrawl(overrideHours?: number) {
+    const targetHours = overrideHours ?? hoursFilter;
+    const windowLabel = targetHours <= 24 ? '24 שעות' : targetHours <= 48 ? '48 שעות' : 'שבוע אחרון';
     setConnectionError(null);
+    setRescoreNotice(null);
     setCrawlerRunning(true);
-    setCrawlProgressText('מתבצעת סריקה כעת...');
+    setCrawlProgressText(`מתבצעת סריקה (${windowLabel}) כעת...`);
     const isServerless = getCurrentModeSync() === 'serverless';
     try {
-      await api.runCrawl(overrideHours ?? hoursFilter);
+      const res = await api.runCrawl(targetHours, (msg) => setCrawlProgressText(msg));
       if (isServerless) {
-        await loadAll();
+        await loadAll(targetHours);
+        if (res.liveCrawledSources !== undefined) {
+          setRescoreNotice(
+            `הסריקה (${windowLabel}) הסתיימה: נסרקו ${res.liveCrawledSources} לוחות חברות בלייב + מאגר שעתי, נמצאו ${res.newJobsAdded ?? 0} משרות חדשות.`,
+          );
+        }
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'שגיאה בהפעלת הסורק';

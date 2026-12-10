@@ -184,6 +184,7 @@ function buildNormalizedKeywordSet(profile: CandidateProfile): string[] {
 export function scoreKeywordPreFilter(
   raw: RawJob,
   profile: CandidateProfile | null,
+  freshnessHours = 24,
 ): { passed: boolean; keywordScore: number; matchedKeywords: string[] } {
   if (GENERIC_CTA_TITLES.has(raw.title.toLowerCase().trim())) {
     return { passed: false, keywordScore: 0, matchedKeywords: [] };
@@ -191,7 +192,8 @@ export function scoreKeywordPreFilter(
   if (isExplicitlyForeignJob(raw.title) || isExplicitlyForeignJob(raw.location)) {
     return { passed: false, keywordScore: 0, matchedKeywords: [] };
   }
-  if (isExplicitlyStaleCardText(raw.title, 2)) {
+  const maxDays = Math.max(2, Math.ceil(freshnessHours / 24));
+  if (isExplicitlyStaleCardText(raw.title, maxDays)) {
     return { passed: false, keywordScore: 0, matchedKeywords: [] };
   }
   if (!profile) {
@@ -495,7 +497,7 @@ export async function runLiveCrawl(overrideFreshnessHours?: number): Promise<Cra
       if (extKey) batchSeenExtIds.add(extKey);
       if (ctKey) batchSeenCompanyTitles.add(ctKey);
 
-      const stage1 = scoreKeywordPreFilter(raw, profile);
+      const stage1 = scoreKeywordPreFilter(raw, profile, freshnessHours);
       if (!stage1.passed) {
         filteredByKeywordCount++;
         continue;

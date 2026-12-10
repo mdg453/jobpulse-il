@@ -9,6 +9,7 @@ export interface PlaywrightCareerResult {
 export interface PlaywrightCareerOptions {
   /** When true (e.g. global portals like Microsoft), require explicit Israel/Remote-IL keyword in the card text. */
   requireIsraelInText?: boolean;
+  freshnessHours?: number;
 }
 
 /**
@@ -86,9 +87,10 @@ export async function crawlCareerPageWithPlaywright(
     });
 
     const nowIso = new Date().toISOString();
+    const maxDays = Math.max(2, Math.ceil((options.freshnessHours || 24) / 24));
     const jobs: RawJob[] = [];
     for (const item of extracted) {
-      if (isExplicitlyStaleCardText(item.text, 2)) continue;
+      if (isExplicitlyStaleCardText(item.text, maxDays)) continue;
       if (isExplicitlyForeignJob(item.text)) continue;
       if (options.requireIsraelInText && !matchesIsraelOrRemote(item.text, item.text, false)) continue;
 
