@@ -114,24 +114,27 @@ async function crawlDrushimWithPlaywright(queries: string[], freshnessHours: num
       viewport: { width: 1280, height: 900 },
     });
     const page = await context.newPage();
-    page.setDefaultTimeout(15000);
+    page.setDefaultTimeout(14000);
+    const deadline = Date.now() + 68_000;
 
     for (const kwRaw of listQueries) {
+      if (Date.now() > deadline) break;
       const kw = kwRaw.trim();
       const targetUrl = kw
         ? `https://www.drushim.co.il/jobs/search/${encodeURIComponent(kw)}/`
         : 'https://www.drushim.co.il/jobs/';
 
       try {
-        await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 22000 });
-        await page.waitForTimeout(2000);
+        await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 16000 });
+        await page.waitForTimeout(1200);
 
-        // Scroll 3 times and click visible "טען עוד" / "הצג עוד" buttons up to 2 times to load more cards
-        for (let s = 0; s < 3; s++) {
+        // Scroll 2 times and click visible "טען עוד" / "הצג עוד" buttons up to 2 times to load more cards
+        for (let s = 0; s < 2; s++) {
           await page.evaluate(() => window.scrollBy(0, 1400));
-          await page.waitForTimeout(800);
+          await page.waitForTimeout(500);
         }
         for (let clickRound = 0; clickRound < 2; clickRound++) {
+          if (Date.now() > deadline) break;
           const clicked = await page
             .evaluate(() => {
               const btns = Array.from(document.querySelectorAll('button, a.btn, [role="button"]'));
@@ -152,9 +155,9 @@ async function crawlDrushimWithPlaywright(queries: string[], freshnessHours: num
             })
             .catch(() => false);
           if (!clicked) break;
-          await page.waitForTimeout(1100);
+          await page.waitForTimeout(900);
           await page.evaluate(() => window.scrollBy(0, 1400)).catch(() => undefined);
-          await page.waitForTimeout(600);
+          await page.waitForTimeout(400);
         }
 
         const html = await page.content();
@@ -276,26 +279,48 @@ export async function crawlDrushim(ctx: AdapterContext): Promise<{ total: number
   const seenUrls = new Set<string>();
   let totalCount = 0;
   let lastStatus = 0;
-  const unresolvedForPlaywright: string[] = [];
+  let unresolvedForPlaywright: string[] = [];
 
-  for (const kwRaw of queries) {
-    const kw = kwRaw.trim();
-    const enc = encodeURIComponent(kw);
-    const candidates = [
-      kw ? `https://www.drushim.co.il/jobs/search/${enc}/` : '',
-      kw ? `https://www.drushim.co.il/jobs/?searchterm=${enc}` : '',
-      kw ? `https://www.drushim.co.il/jobs/search/?q=${enc}` : '',
-      'https://www.drushim.co.il/jobs/cat6/',
-      'https://www.drushim.co.il/jobs/',
-      'https://www.drushim.co.il/',
-    ].filter(Boolean);
+  // Single quick static probe on the first query; if Drushim requires JS (CSR), jump straight to Playwright without wasting 30+s on static retries
+  let staticSupported = false;
+  const firstKw = queries[0]?.trim() || '';
+  const probeUrl = firstKw
+    ? `https://www.drushim.co.il/jobs/search/${encodeURIComponent(firstKw)}/`
+    : 'https://www.drushim.co.il/jobs/';
+  try {
+    const probeRes = await fetchWithTimeout(probeUrl, {}, 5000);
+    lastStatus = probeRes.status;
+    if (probeRes.ok) {
+      const probeHtml = await probeRes.text();
+      const parsed = parseDrushimHtml(probeHtml, ctx.freshnessHours);
+      if (parsed.total > 0) {
+        staticSupported = true;
+        totalCount += parsed.total;
+        for (const j of parsed.jobs) {
+          if (!seenUrls.has(j.url)) {
+            seenUrls.add(j.url);
+            allJobs.push(j);
+          }
+        }
+      }
+    }
+  } catch {
+    // proceed to Playwright
+  }
 
-    let gotStatic = false;
-    for (const url of candidates) {
+  if (staticSupported) {
+    for (const kwRaw of queries.slice(1)) {
+      const kw = kwRaw.trim();
+      const url = kw
+        ? `https://www.drushim.co.il/jobs/search/${encodeURIComponent(kw)}/`
+        : 'https://www.drushim.co.il/jobs/';
       try {
-        const res = await fetchWithTimeout(url);
+        const res = await fetchWithTimeout(url, {}, 6000);
         lastStatus = res.status;
-        if (!res.ok) continue;
+        if (!res.ok) {
+          unresolvedForPlaywright.push(kw);
+          continue;
+        }
         const html = await res.text();
         const parsed = parseDrushimHtml(html, ctx.freshnessHours);
         if (parsed.total > 0) {
@@ -306,17 +331,15 @@ export async function crawlDrushim(ctx: AdapterContext): Promise<{ total: number
               allJobs.push(j);
             }
           }
-          gotStatic = true;
-          break;
+        } else {
+          unresolvedForPlaywright.push(kw);
         }
       } catch {
-        // try next format
+        unresolvedForPlaywright.push(kw);
       }
     }
-
-    if (!gotStatic) {
-      unresolvedForPlaywright.push(kw);
-    }
+  } else {
+    unresolvedForPlaywright = queries.map((q) => q.trim());
   }
 
   if (unresolvedForPlaywright.length > 0) {

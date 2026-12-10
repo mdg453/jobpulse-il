@@ -159,13 +159,15 @@ export const DEFAULT_ISRAELI_SOURCES: SeedSource[] = [
   ...workday('qualcomm', 'Qualcomm Israel', 'qualcomm.wd5.myworkdayjobs.com|qualcomm|External'),
   ...workday('hp', 'HP Israel', 'hp.wd5.myworkdayjobs.com|hp|ExternalCareerSite'),
 
+    { id: 'auto-pentera', name: 'Pentera', atsType: 'comeet', identifier: 'https://www.comeet.com/jobs/pentera/C5.00D', url: 'https://www.comeet.com/jobs/pentera/C5.00D', enabled: true },
+
   // Large Israeli employers — ATS auto-discovered on first crawl (Greenhouse/Lever/Ashby/Workable/SmartRecruiters)
   ...autoResolve([
     'Check Point', 'CyberArk', 'NICE', 'SentinelOne', 'Armis', 'Claroty', 'Varonis', 'Imperva', 'Transmit Security',
     'Mobileye', 'SolarEdge', 'Playtika', 'Moon Active', 'Lightricks', 'Via', 'Next Insurance', 'Hippo', 'Pecan',
     'Sapiens', 'Kaltura', 'Yotpo', 'Bringg', 'Cellebrite', 'Nayax', 'Tabnine', 'AI21 Labs', 'Hailo', 'Innoviz',
     'Arbe', 'Global-e', 'eToro', 'Plus500', 'Teva', 'Elbit Systems', 'Tower Semiconductor', 'Nova', 'Kornit',
-    'Viz.ai', 'Navan', 'Hunters', 'Upwind', 'Aqua Security', 'Silverfort', 'Pentera', 'Coralogix', 'Firebolt',
+    'Viz.ai', 'Navan', 'Hunters', 'Upwind', 'Aqua Security', 'Silverfort', 'Coralogix', 'Firebolt',
     'Granulate', 'Spot.io', 'Zesty', 'Unit', 'Obligo', 'Nuvei', 'Forter', 'Personetics', 'Sygnia',
   ]),
 ];

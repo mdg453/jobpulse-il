@@ -71,15 +71,55 @@ export function parseWorkdayPostings(
   return jobs;
 }
 
-let workdayQueue: Promise<unknown> = Promise.resolve();
+const shardQueues = new Map<string, Promise<unknown>>();
 
-function runWorkdaySequentially<T>(fn: () => Promise<T>): Promise<T> {
-  const next = workdayQueue.then(async () => {
-    await new Promise((r) => setTimeout(r, 1500));
+function getWorkdayShard(host: string): string {
+  const m = host.match(/\.(wd\d+)\./i);
+  return m ? m[1].toLowerCase() : host.toLowerCase();
+}
+
+function runOnWorkdayShard<T>(host: string, fn: () => Promise<T>): Promise<T> {
+  const shard = getWorkdayShard(host);
+  const prev = shardQueues.get(shard) || Promise.resolve();
+  const next = prev.then(async () => {
+    await new Promise((r) => setTimeout(r, 2500));
     return fn();
   });
-  workdayQueue = next.catch(() => undefined);
+  shardQueues.set(
+    shard,
+    next.catch(() => undefined),
+  );
   return next;
+}
+
+async function warmWorkdaySession(referer: string): Promise<{ cookieHeader: string; csrfToken?: string }> {
+  try {
+    const warm = await fetchWithTimeout(
+      referer,
+      {
+        headers: {
+          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          'Accept-Language': 'en-US,en;q=0.9',
+        },
+      },
+      9000,
+    );
+    const hdrs = warm.headers as Headers & { getSetCookie?: () => string[] };
+    const rawCookies = hdrs.getSetCookie?.() || (warm.headers.get('set-cookie') ? [warm.headers.get('set-cookie')!] : []);
+    const cookiePairs: string[] = [];
+    let csrfToken: string | undefined;
+    for (const c of rawCookies) {
+      const pair = c.split(';')[0]?.trim();
+      if (!pair) continue;
+      cookiePairs.push(pair);
+      if (pair.startsWith('CALYPSO_CSRF_TOKEN=')) {
+        csrfToken = pair.slice('CALYPSO_CSRF_TOKEN='.length);
+      }
+    }
+    return { cookieHeader: cookiePairs.join('; '), csrfToken };
+  } catch {
+    return { cookieHeader: '' };
+  }
 }
 
 export async function crawlWorkday(ctx: AdapterContext): Promise<{ total: number; jobs: RawJob[] }> {
@@ -89,10 +129,10 @@ export async function crawlWorkday(ctx: AdapterContext): Promise<{ total: number
   const endpoint = `https://${host}/wday/cxs/${tenant}/${site}/jobs`;
   const referer = `https://${host}/en-US/${site}`;
 
-  return runWorkdaySequentially(async () => {
+  return runOnWorkdayShard(host, async () => {
     const all: WorkdayPosting[] = [];
     let total = 0;
-    let cookieHeader = '';
+    let session = await warmWorkdaySession(referer);
 
     for (let offset = 0; offset < 40; offset += 20) {
       const doPost = () =>
@@ -103,22 +143,21 @@ export async function crawlWorkday(ctx: AdapterContext): Promise<{ total: number
             Accept: 'application/json',
             Origin: `https://${host}`,
             Referer: referer,
-            ...(cookieHeader ? { Cookie: cookieHeader } : {}),
+            ...(session.cookieHeader ? { Cookie: session.cookieHeader } : {}),
+            ...(session.csrfToken ? { 'X-CALYPSO-CSRF-TOKEN': session.csrfToken } : {}),
           },
           body: JSON.stringify({ appliedFacets: {}, limit: 20, offset, searchText: 'Israel' }),
         });
 
       let res = await doPost();
       if (res.status === 429 || res.status === 403) {
-        // Warm up session cookie from Workday site and retry once politely
-        try {
-          const warm = await fetchWithTimeout(referer, { headers: { Accept: 'text/html' } }, 8000);
-          const rawCookie = warm.headers.get('set-cookie');
-          if (rawCookie) cookieHeader = rawCookie.split(';')[0];
-        } catch {
-          // ignore warmup error
-        }
-        await new Promise((r) => setTimeout(r, 2200));
+        const retryAfterSec = Number(res.headers.get('retry-after') || '0');
+        const waitMs =
+          Number.isFinite(retryAfterSec) && retryAfterSec > 0
+            ? Math.min(8000, retryAfterSec * 1000)
+            : 4000;
+        await new Promise((r) => setTimeout(r, waitMs));
+        session = await warmWorkdaySession(referer);
         res = await doPost();
       }
 

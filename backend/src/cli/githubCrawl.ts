@@ -80,7 +80,10 @@ function getSourceTimeoutMs(atsType: CompanySource['atsType']): number {
   if (['drushim', 'alljobs', 'jobmaster', 'shatil', 'jobnet', 'gov_il', 'linkedin'].includes(atsType)) {
     return 90_000;
   }
-  if (['custom_url', 'microsoft_careers', 'workday', 'auto'].includes(atsType)) {
+  if (atsType === 'workday') {
+    return 60_000;
+  }
+  if (['custom_url', 'microsoft_careers', 'auto'].includes(atsType)) {
     return 45_000;
   }
   return 25_000;
@@ -208,6 +211,7 @@ async function main() {
   type CrawlOutcome = Awaited<ReturnType<typeof crawlSource>>;
   const outcomes: CrawlOutcome[] = new Array(sources.length);
   const browserTasks: Array<() => Promise<void>> = [];
+  const workdayItems: Array<{ shard: string; task: () => Promise<void> }> = [];
   const apiTasks: Array<() => Promise<void>> = [];
 
   sources.forEach((src, index) => {
@@ -216,12 +220,39 @@ async function main() {
     };
     if (BROWSER_HEAVY_ATS.has(src.atsType)) {
       browserTasks.push(task);
+    } else if (src.atsType === 'workday') {
+      const shardMatch = src.identifier.match(/\.(wd\d+)\./i);
+      workdayItems.push({ shard: shardMatch ? shardMatch[1].toLowerCase() : src.id, task });
     } else {
       apiTasks.push(task);
     }
   });
 
-  await Promise.all([runWithConcurrency(apiTasks, 10), runWithConcurrency(browserTasks, 3)]);
+  // Interleave Workday tenants across different shards (wd1/wd3/wd5/wd12) to minimize rate limits
+  const byShard = new Map<string, Array<() => Promise<void>>>();
+  for (const item of workdayItems) {
+    const arr = byShard.get(item.shard) || [];
+    arr.push(item.task);
+    byShard.set(item.shard, arr);
+  }
+  const workdayTasks: Array<() => Promise<void>> = [];
+  let remaining = true;
+  while (remaining) {
+    remaining = false;
+    for (const arr of byShard.values()) {
+      const nextTask = arr.shift();
+      if (nextTask) {
+        workdayTasks.push(nextTask);
+        remaining = true;
+      }
+    }
+  }
+
+  await Promise.all([
+    runWithConcurrency(apiTasks, 10),
+    runWithConcurrency(browserTasks, 3),
+    runWithConcurrency(workdayTasks, 2),
+  ]);
 
   const seen = new Set<string>();
   const collected: SnapshotJob[] = [];
