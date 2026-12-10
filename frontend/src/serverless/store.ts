@@ -143,12 +143,14 @@ export function resetServerlessHistory(): void {
   localStorage.removeItem(KEYS.runs);
 }
 
-export async function uploadCvServerless(file: File) {
+export async function uploadCvServerless(file: File, onProgress?: (msg: string) => void) {
   const settings = getServerlessSettings();
   const apiKey = getServerlessGeminiKey();
-  const parsed = await extractTextFromCvBrowser(file, (f, mimeType) =>
-    ocrCvWithGeminiBrowser(f, mimeType, apiKey, settings.geminiModel),
-  );
+  const ocrFallback = apiKey.trim()
+    ? (f: File, mimeType: string) => ocrCvWithGeminiBrowser(f, mimeType, apiKey, settings.geminiModel)
+    : undefined;
+  const parsed = await extractTextFromCvBrowser(file, ocrFallback, onProgress);
+  onProgress?.('מנתח את פרטי קורות החיים ומכין פרופיל התאמה...');
   const { profile, questions, usedFallback } = await parseCvAndFindGapsBrowser(
     parsed.text,
     file.name,

@@ -315,18 +315,25 @@ function heuristicParseCv(rawCvText: string, filename: string, language: 'he' | 
   questions: ClarifyingQuestion[];
 } {
   const emailMatch = rawCvText.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
-  const phoneMatch = rawCvText.match(/(?:\+972|0)[-\s]?5\d[-\s]?\d{3}[-\s]?\d{4}/);
+  const phoneMatch = rawCvText.match(/(?:\+972|0)[-\s]?5\d[-\s]?\d{3}[-\s]?\d{3,4}/);
   const linkedinMatch = rawCvText.match(/https?:\/\/(?:www\.)?linkedin\.com\/in\/[^\s)]+/i);
   const githubMatch = rawCvText.match(/https?:\/\/(?:www\.)?github\.com\/[^\s)]+/i);
 
-  const commonTech = [
+  const commonDomainsAndSkills = [
     'TypeScript', 'JavaScript', 'React', 'Node.js', 'Python', 'Java', 'Go', 'C#', 'C++',
     'AWS', 'GCP', 'Azure', 'Kubernetes', 'Docker', 'PostgreSQL', 'MongoDB', 'Redis',
     'SQL', 'GraphQL', 'Next.js', 'FastAPI', 'Django', 'Spring', 'Terraform', 'CI/CD',
     'Machine Learning', 'LLM', 'Product Management', 'QA', 'Playwright', 'Cybersecurity',
+    'Western blot', 'Real-Time PCR', 'PCR', 'GraphPad Prism', 'SPSS', 'Excel',
+    'פסיכולוגיה רפואית', 'פסיכולוגיה מחקרית', 'פסיכולוגיה קלינית', 'פסיכולוגיה תעסוקתית',
+    'נוירופסיכולוגיה', 'פסיכולוגיה', 'מחקר', 'מעבדה', 'ביולוגיה', 'אונקולוגיה',
+    'בריאות הנפש', 'טיפול', 'אבחון', 'משאבי אנוש', 'גיוס', 'חינוך', 'עבודה סוציאלית',
+    'שיווק', 'פיננסים', 'ניהול פרויקטים', 'ניתוח נתונים',
   ];
   const lower = rawCvText.toLowerCase();
-  const skills = commonTech.filter((s) => lower.includes(s.toLowerCase()));
+  const skills = commonDomainsAndSkills.filter((s) => lower.includes(s.toLowerCase()));
+  const heTerms = skills.filter((s) => /[\u0590-\u05FF]/.test(s)).slice(0, 4);
+  const enTerms = skills.filter((s) => !/[\u0590-\u05FF]/.test(s)).slice(0, 4);
   const lines = rawCvText
     .split('\n')
     .map((l) => l.trim())
@@ -343,6 +350,14 @@ function heuristicParseCv(rawCvText: string, filename: string, language: 'he' | 
         l.length <= 70,
     );
 
+  const targetRoles = Array.from(
+    new Set([
+      ...heTerms.slice(0, 2),
+      ...enTerms.slice(0, 2),
+      ...(candidateTitleLine ? [candidateTitleLine] : []),
+    ]),
+  ).slice(0, 4);
+
   const profile: CandidateProfile = {
     rawCvText,
     cvFilename: filename,
@@ -353,16 +368,16 @@ function heuristicParseCv(rawCvText: string, filename: string, language: 'he' | 
     linkedinUrl: linkedinMatch?.[0] || '',
     githubUrl: githubMatch?.[0] || '',
     portfolioUrl: '',
-    currentTitle: skills.length > 0 ? `${skills.slice(0, 2).join(' / ')} Specialist` : candidateTitleLine || '',
+    currentTitle: heTerms[0] || (skills.length > 0 ? `${skills.slice(0, 2).join(' / ')}` : candidateTitleLine || ''),
     skills,
     summary: rawCvText.slice(0, 420),
     experience: [],
     education: [],
     preferences: {
-      targetRoles: candidateTitleLine ? [candidateTitleLine] : [],
-      searchQueriesHe: [],
-      searchQueriesEn: [],
-      matchKeywords: [...skills, ...(candidateTitleLine ? [candidateTitleLine] : [])],
+      targetRoles,
+      searchQueriesHe: heTerms,
+      searchQueriesEn: enTerms,
+      matchKeywords: Array.from(new Set([...skills, ...(candidateTitleLine ? [candidateTitleLine] : [])])),
       seniority: '',
       workModels: [],
       locations: [],

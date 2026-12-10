@@ -211,7 +211,7 @@ export const api = {
     return getServerlessProfileBundle();
   },
 
-  uploadCv: async (file: File) => {
+  uploadCv: async (file: File, onProgress?: (msg: string) => void) => {
     const mode = await detectAppMode();
     if (mode === 'backend') {
       const fd = new FormData();
@@ -226,7 +226,7 @@ export const api = {
         crawlStarted?: boolean;
       }>('/api/profile/upload-cv', { method: 'POST', body: fd });
     }
-    const res = await uploadCvServerless(file);
+    const res = await uploadCvServerless(file, onProgress);
     await loadSnapshotAndScore(true);
     return res;
   },

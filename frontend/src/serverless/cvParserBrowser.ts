@@ -22,25 +22,87 @@ export function inferImageOrPdfMimeBrowser(file: File): string | null {
   return null;
 }
 
+async function renderPdfPagesToCanvases(
+  doc: pdfjsLib.PDFDocumentProxy,
+  maxPages = 4,
+  scale = 2.5,
+): Promise<HTMLCanvasElement[]> {
+  const canvases: HTMLCanvasElement[] = [];
+  const count = Math.min(doc.numPages, maxPages);
+  for (let i = 1; i <= count; i++) {
+    const page = await doc.getPage(i);
+    const viewport = page.getViewport({ scale });
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.ceil(viewport.width);
+    canvas.height = Math.ceil(viewport.height);
+    await page.render({ canvas, viewport, background: '#ffffff' }).promise;
+    canvases.push(canvas);
+  }
+  return canvases;
+}
+
+async function runLocalBrowserOcr(
+  sources: Array<HTMLCanvasElement | File>,
+  onProgress?: (msg: string) => void,
+): Promise<string> {
+  if (sources.length === 0) return '';
+  onProgress?.('טוען מנוע OCR מקומי בעברית ובאנגלית לדפדפן...');
+  const { createWorker } = await import('tesseract.js');
+  let pageIdx = 0;
+  const totalPages = sources.length;
+  const worker = await createWorker(['heb', 'eng'], undefined, {
+    logger: (m) => {
+      if (!onProgress) return;
+      if (m.status === 'loading language traineddata') {
+        onProgress('מוריד מודל OCR בעברית ואנגלית (פעם ראשונה בלבד)...');
+      } else if (m.status === 'recognizing text') {
+        const pct = Math.min(100, Math.round((m.progress || 0) * 100));
+        onProgress(`מפענח טקסט ב-OCR מקומי (עמוד ${pageIdx}/${totalPages}): ${pct}%`);
+      }
+    },
+  });
+
+  try {
+    const texts: string[] = [];
+    for (let i = 0; i < sources.length; i++) {
+      pageIdx = i + 1;
+      const { data } = await worker.recognize(sources[i]);
+      if (data?.text?.trim()) {
+        texts.push(data.text.trim());
+      }
+    }
+    return texts.join('\n\n');
+  } finally {
+    await worker.terminate().catch(() => undefined);
+  }
+}
+
 export async function extractTextFromCvBrowser(
   file: File,
   ocrFallback?: (file: File, mimeType: string) => Promise<string>,
+  onProgress?: (msg: string) => void,
 ): Promise<{ text: string; language: 'he' | 'en' }> {
   const lower = file.name.toLowerCase();
   const binaryMime = inferImageOrPdfMimeBrowser(file);
   let raw = '';
 
   if (binaryMime && binaryMime.startsWith('image/')) {
-    if (!ocrFallback) {
-      throw new Error(
-        'העלאת תמונת קורות חיים (PNG/JPG) דורשת מפתח Google Gemini API בהגדרות כדי לבצע OCR.',
-      );
+    if (ocrFallback) {
+      onProgress?.('מפענח תמונת קורות חיים באמצעות Gemini AI OCR...');
+      try {
+        raw = await ocrFallback(file, binaryMime);
+      } catch (err) {
+        console.warn('[CV OCR] Gemini image OCR failed, falling back to local browser OCR:', err);
+      }
     }
-    raw = await ocrFallback(file, binaryMime);
+    if (raw.replace(/\s+/g, '').length < 20) {
+      raw = await runLocalBrowserOcr([file], onProgress);
+    }
   } else if (binaryMime === 'application/pdf') {
+    let doc: pdfjsLib.PDFDocumentProxy | null = null;
     try {
       const buffer = await file.arrayBuffer();
-      const doc = await pdfjsLib.getDocument({ data: new Uint8Array(buffer) }).promise;
+      doc = await pdfjsLib.getDocument({ data: new Uint8Array(buffer) }).promise;
       const pages: string[] = [];
       for (let i = 1; i <= doc.numPages; i++) {
         const page = await doc.getPage(i);
@@ -52,8 +114,20 @@ export async function extractTextFromCvBrowser(
     } catch {
       raw = '';
     }
-    if (raw.replace(/\s+/g, '').length < 30 && ocrFallback) {
-      raw = await ocrFallback(file, 'application/pdf');
+    if (raw.replace(/\s+/g, '').length < 30) {
+      if (ocrFallback) {
+        onProgress?.('זוהה PDF סרוק / Canva — מפענח באמצעות Gemini AI OCR...');
+        try {
+          raw = await ocrFallback(file, 'application/pdf');
+        } catch (err) {
+          console.warn('[CV OCR] Gemini PDF OCR failed, falling back to local browser OCR:', err);
+        }
+      }
+      if (raw.replace(/\s+/g, '').length < 30 && doc) {
+        onProgress?.('מכין עמודי PDF לפענוח OCR מקומי בדפדפן...');
+        const canvases = await renderPdfPagesToCanvases(doc, 4, 2.5);
+        raw = await runLocalBrowserOcr(canvases, onProgress);
+      }
     }
   } else if (
     lower.endsWith('.docx') ||
@@ -73,7 +147,7 @@ export async function extractTextFromCvBrowser(
 
   if (!normalized) {
     throw new Error(
-      'קובץ קורות החיים הוא PDF סרוק / תמונה (למשל מ-Canva) ללא שכבת טקסט. כדי לקרוא אותו אוטומטית (OCR), הזן מפתח Google Gemini API חינמי בהגדרות — או העלה PDF טקסטואלי / DOCX.',
+      'לא הצלחנו לחלץ טקסט מקובץ קורות החיים (גם לאחר ניסיון OCR מקומי בדפדפן). נסה להעלות תמונה ברורה יותר, DOCX, או להזין מפתח Gemini API בהגדרות.',
     );
   }
 

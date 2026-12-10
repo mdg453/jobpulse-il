@@ -33,6 +33,7 @@ export function ProfileAndInterview({
 }: ProfileAndInterviewProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<string | null>(null);
   const [resettingHistory, setResettingHistory] = useState(false);
   const [dragActive, setDragActive] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
@@ -45,10 +46,11 @@ export function ProfileAndInterview({
 
   async function handleFile(file: File) {
     setUploading(true);
+    setUploadProgress('קורא את קובץ קורות החיים...');
     setErrorMsg(null);
     setStatusMsg(null);
     try {
-      const res = await api.uploadCv(file);
+      const res = await api.uploadCv(file, (msg) => setUploadProgress(msg));
       setDraftAnswers({});
       onCvReplaced({
         profile: res.profile,
@@ -65,6 +67,7 @@ export function ProfileAndInterview({
       setErrorMsg(err instanceof Error ? err.message : 'שגיאה בהעלאת קורות החיים');
     } finally {
       setUploading(false);
+      setUploadProgress(null);
       if (fileInputRef.current) fileInputRef.current.value = '';
     }
   }
@@ -182,12 +185,12 @@ export function ProfileAndInterview({
           <FileUp size={32} style={{ color: 'var(--brand)', marginBottom: '0.5rem' }} />
           <div style={{ fontWeight: 700, fontSize: '1.05rem' }}>
             {uploading
-              ? 'מנתח את קורות החיים ומאתר פרטים חסרים...'
+              ? uploadProgress || 'מנתח את קורות החיים ומאתר פרטים חסרים...'
               : profile
                 ? `קובץ פעיל: ${profile.cvFilename} (לחץ להחלפה)`
                 : 'גרור לכאן קובץ קורות חיים או לחץ לבחירה'}
           </div>
-          <div className="hint">תומך בעברית ובאנגלית • המידע נשמר רק בשרת הפרטי שלך</div>
+          <div className="hint">תומך בעברית ובאנגלית (כולל OCR אוטומטי ל-PDF סרוק/Canva) • המידע נשמר רק אצלך</div>
         </div>
 
         {statusMsg && (
