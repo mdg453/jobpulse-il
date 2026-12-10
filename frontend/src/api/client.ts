@@ -39,6 +39,11 @@ const LS_ACCESS_TOKEN = 'jobpulse_access_token';
 export type AppMode = 'backend' | 'serverless';
 
 let resolvedMode: AppMode | null = null;
+let unreachableBackendUrl: string | null = null;
+
+export function getUnreachableBackendUrl(): string | null {
+  return unreachableBackendUrl;
+}
 
 export function getBackendBaseUrl(): string {
   const saved = localStorage.getItem(LS_BACKEND_URL);
@@ -58,6 +63,7 @@ export function setBackendConnection(url: string, accessToken: string): void {
   else localStorage.removeItem(LS_ACCESS_TOKEN);
 
   resolvedMode = null;
+  unreachableBackendUrl = null;
 }
 
 export function getAccessToken(): string {
@@ -75,8 +81,31 @@ export async function detectAppMode(): Promise<AppMode> {
 
   const explicitUrl = getBackendBaseUrl();
   if (explicitUrl) {
-    resolvedMode = 'backend';
-    return 'backend';
+    // Probe the configured private backend; if offline or blocked (e.g. mixed content on HTTPS GitHub Pages), fall back cleanly to serverless mode
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 2000);
+      const token = getAccessToken();
+      const headers = token ? { 'X-Access-Token': token } : undefined;
+      const res = await fetch(`${explicitUrl}/api/health`, { signal: controller.signal, headers });
+      clearTimeout(timer);
+      if (res.ok) {
+        const ct = res.headers.get('content-type') || '';
+        if (ct.includes('application/json')) {
+          const data = (await res.json()) as { ok?: boolean };
+          if (data.ok) {
+            unreachableBackendUrl = null;
+            resolvedMode = 'backend';
+            return 'backend';
+          }
+        }
+      }
+    } catch {
+      // unreachable or blocked -> fallback to serverless
+    }
+    unreachableBackendUrl = explicitUrl;
+    resolvedMode = 'serverless';
+    return 'serverless';
   }
 
   // Probe local Vite proxy /api/health when running locally; on GitHub Pages this returns 404 -> seamlessly switch to serverless mode
@@ -90,6 +119,7 @@ export async function detectAppMode(): Promise<AppMode> {
       if (ct.includes('application/json')) {
         const data = (await res.json()) as { ok?: boolean };
         if (data.ok) {
+          unreachableBackendUrl = null;
           resolvedMode = 'backend';
           return 'backend';
         }
@@ -99,12 +129,13 @@ export async function detectAppMode(): Promise<AppMode> {
     // ignore and use serverless
   }
 
+  unreachableBackendUrl = null;
   resolvedMode = 'serverless';
   return 'serverless';
 }
 
 export function getCurrentModeSync(): AppMode {
-  return resolvedMode || (getBackendBaseUrl() ? 'backend' : 'serverless');
+  return resolvedMode || 'serverless';
 }
 
 async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {

@@ -54,7 +54,17 @@ async function crawlSource(source: CompanySource, freshnessHours: number): Promi
     source,
     freshnessHours,
     includeRemoteGlobal: true,
-    searchKeywords: ['Software Engineer', 'Full Stack', 'Backend', 'Product Manager', 'DevOps', 'Data'],
+    searchKeywords: [
+      'Software Engineer',
+      'Full Stack',
+      'Product Manager',
+      'Data',
+      'HR',
+      'Recruiter',
+      'משאבי אנוש',
+      'פסיכולוגיה',
+      'גיוס',
+    ],
   };
 
   try {

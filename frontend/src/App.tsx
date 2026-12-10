@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { api, getCurrentModeSync, useEventStream } from './api/client';
+import { api, getBackendBaseUrl, getCurrentModeSync, setBackendConnection, useEventStream } from './api/client';
 import { ApplicationsTracker } from './components/ApplicationsTracker';
 import { JobDetailModal } from './components/JobDetailModal';
 import { JobFeed } from './components/JobFeed';
@@ -285,9 +285,25 @@ export function App() {
           }}
         >
           <span>{connectionError}</span>
-          <button type="button" className="btn btn-sm" onClick={() => setActiveTab('settings')}>
-            הגדר חיבור שרת
-          </button>
+          <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+            {getBackendBaseUrl() && (
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                onClick={() => {
+                  setBackendConnection('', '');
+                  setConnectionError(null);
+                  setSseRefreshKey((k) => k + 1);
+                  void loadAll();
+                }}
+              >
+                עבור למצב GitHub Pages (ללא שרת)
+              </button>
+            )}
+            <button type="button" className="btn btn-sm" onClick={() => setActiveTab('settings')}>
+              הגדר חיבור שרת
+            </button>
+          </div>
         </div>
       )}
 

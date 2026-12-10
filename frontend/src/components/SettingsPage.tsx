@@ -5,6 +5,7 @@ import {
   getAccessToken,
   getBackendBaseUrl,
   getCurrentModeSync,
+  getUnreachableBackendUrl,
   setBackendConnection,
 } from '../api/client';
 import { getGithubIntegration, setGithubIntegration } from '../serverless/store';
@@ -18,6 +19,7 @@ interface SettingsPageProps {
 
 export function SettingsPage({ settings, onUpdated, onReconnectBackend }: SettingsPageProps) {
   const mode = getCurrentModeSync();
+  const unreachableUrl = getUnreachableBackendUrl();
   const [backendUrl, setBackendUrl] = useState(getBackendBaseUrl());
   const [accessToken, setAccessToken] = useState(getAccessToken());
   const [connSaved, setConnSaved] = useState(false);
@@ -176,8 +178,55 @@ export function SettingsPage({ settings, onUpdated, onReconnectBackend }: Settin
               ? 'GitHub Pages + GitHub Actions (חינמי לגמרי, ללא שרת — הנתונים נשמרים בדפדפן שלך)'
               : 'שרת Backend פרטי (Self-Hosted)'}
           </strong>
-          <span className="chip chip-good">{mode === 'serverless' ? 'Serverless' : 'Backend'}</span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+            {mode === 'backend' && getBackendBaseUrl() && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  setBackendConnection('', '');
+                  setBackendUrl('');
+                  setAccessToken('');
+                  onReconnectBackend();
+                }}
+              >
+                עבור למצב GitHub Pages (ללא שרת)
+              </button>
+            )}
+            <span className="chip chip-good">{mode === 'serverless' ? 'Serverless' : 'Backend'}</span>
+          </div>
         </div>
+        {unreachableUrl && (
+          <div
+            role="status"
+            style={{
+              marginTop: '0.75rem',
+              paddingTop: '0.75rem',
+              borderTop: '1px solid var(--border-color)',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: '0.6rem',
+            }}
+          >
+            <span className="hint">
+              השרת הפרטי ({unreachableUrl}) לא זמין כרגע (כבוי או חסום בדפדפן) — המערכת עברה אוטומטית למצב GitHub Pages החינמי.
+            </span>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => {
+                setBackendConnection('', '');
+                setBackendUrl('');
+                setAccessToken('');
+                onReconnectBackend();
+              }}
+            >
+              נקה כתובת שרת ישנה
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Primary: Gemini AI & Preferences */}
