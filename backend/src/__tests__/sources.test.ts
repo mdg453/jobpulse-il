@@ -12,7 +12,7 @@ import {
 import { extractLinkedInExternalApplyUrl } from '../crawlers/linkedinPublic.js';
 import { parseSmartRecruitersPostings } from '../crawlers/smartrecruiters.js';
 import { isExplicitlyForeignJob, isExplicitlyStaleCardText, isWithinFreshnessWindow } from '../crawlers/types.js';
-import { parseWorkdayIdentifier, parseWorkdayPostedOn, parseWorkdayPostings } from '../crawlers/workday.js';
+import { parseEightfoldPositions, parseWorkdayIdentifier, parseWorkdayPostedOn, parseWorkdayPostings } from '../crawlers/workday.js';
 
 describe('ATS auto-discovery & new adapters', () => {
   it('generates sensible slug variants for company names', () => {
@@ -197,5 +197,36 @@ describe('ATS auto-discovery & new adapters', () => {
     assert.equal(csc.jobs.length, 1);
     assert.equal(csc.jobs[0].company, 'משרד הבריאות');
     assert.equal(csc.jobs[0].externalId, '112233');
+  });
+
+  it('parses Eightfold API positions filtered to Israel and freshness window', () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const jobs = parseEightfoldPositions(
+      [
+        {
+          id: 987654,
+          name: 'Senior AI Software Engineer',
+          location: 'Yokneam, Israel',
+          t_create: nowSec - 3600,
+          canonicalPositionUrl: '/careers/job/987654',
+          department: 'Engineering',
+          work_location_option: 'hybrid',
+        },
+        {
+          id: 111111,
+          name: 'Stale US Role',
+          location: 'Austin, TX, United States',
+          t_create: nowSec - 20 * 86400,
+        },
+      ],
+      'NVIDIA Israel',
+      'https://jobs.nvidia.com',
+      24,
+      true,
+    );
+    assert.equal(jobs.length, 1);
+    assert.equal(jobs[0].title, 'Senior AI Software Engineer');
+    assert.equal(jobs[0].url, 'https://jobs.nvidia.com/careers/job/987654');
+    assert.equal(jobs[0].workModel, 'hybrid');
   });
 });

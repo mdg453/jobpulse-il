@@ -38,7 +38,7 @@ jobs:
         run: |
           mkdir -p frontend/public/data
           if curl -fsSL --max-time 15 "$PREVIOUS_SNAPSHOT_URL" -o frontend/public/data/jobs-snapshot.json \
-            && node -e "const d = JSON.parse(require('fs').readFileSync('frontend/public/data/jobs-snapshot.json','utf8')); const broken = (d.sources || []).some(s => String(s.lastError || '').includes('Executable doesn') || String(s.lastError || '').includes('ERR_NAME_NOT_RESOLVED') || (s.atsType === 'drushim' && s.lastStatus !== 'ok')); if (!Array.isArray(d.jobs) || (d.freshnessHours || 0) < 168 || broken) process.exit(1);"; then
+            && node -e "const d = JSON.parse(require('fs').readFileSync('frontend/public/data/jobs-snapshot.json','utf8')); const broken = (d.sources || []).some(s => String(s.lastError || '').includes('Executable doesn') || String(s.lastError || '').includes('ERR_NAME_NOT_RESOLVED') || (s.atsType === 'drushim' && s.lastStatus !== 'ok')); const wd429 = (d.sources || []).filter(s => String(s.lastError || '').includes('Workday HTTP 429')).length >= 5; if (!Array.isArray(d.jobs) || (d.freshnessHours || 0) < 168 || broken || wd429) process.exit(1);"; then
             echo "Reused existing live snapshot for fast UI deploy."
             echo "reused=true" >> "$GITHUB_OUTPUT"
           else
