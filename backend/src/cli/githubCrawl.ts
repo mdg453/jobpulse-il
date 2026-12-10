@@ -33,7 +33,23 @@ export interface JobsSnapshot {
   jobs: SnapshotJob[];
 }
 
-async function runWithConcurrency<T>(tasks: Array<() => Promise<T>>, concurrency = 8): Promise<T[]> {
+function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(message)), ms);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
+async function runWithConcurrency<T>(tasks: Array<() => Promise<T>>, concurrency = 12): Promise<T[]> {
   const results: T[] = [];
   let idx = 0;
   const workers = Array.from({ length: Math.min(concurrency, tasks.length) }, async () => {
@@ -68,7 +84,7 @@ async function crawlSource(source: CompanySource, freshnessHours: number): Promi
   };
 
   try {
-    const outcome = await crawlWithAutoRepair(ctx);
+    const outcome = await withTimeout(crawlWithAutoRepair(ctx), 25_000, 'Timeout (25s)');
     const res = outcome.result;
     if (outcome.repaired) {
       // Persist the discovered board on the in-memory source so the snapshot carries it to the next hourly run
@@ -151,7 +167,7 @@ async function main() {
 
   const outcomes = await runWithConcurrency(
     sources.map((src) => () => crawlSource(src, freshnessHours)),
-    8,
+    12,
   );
 
   const seen = new Set<string>();
@@ -220,9 +236,10 @@ async function main() {
   console.log(
     `[GitHubCrawl] Done! Fetched=${totalFetched}, Fresh(${freshnessHours}h)=${capped.length}. Wrote ${outPath}`,
   );
+  process.exit(0);
 }
 
 main().catch((err) => {
   console.error('[GitHubCrawl] Unexpected error:', err);
-  process.exitCode = 0; // Never break workflow build if external boards are unreachable
+  process.exit(0); // Never break workflow build if external boards are unreachable
 });

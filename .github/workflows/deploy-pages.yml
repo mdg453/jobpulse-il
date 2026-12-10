@@ -28,17 +28,42 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+          cache: "npm"
+          cache-dependency-path: |
+            frontend/package-lock.json
+            backend/package-lock.json
 
-      - name: Install backend & frontend dependencies
+      - name: Reuse live jobs snapshot on code push (fast deploy)
+        id: reuse_snapshot
+        if: github.event_name == 'push'
+        env:
+          PREVIOUS_SNAPSHOT_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/data/jobs-snapshot.json
         run: |
-          npm --prefix backend ci
-          npm --prefix frontend ci
+          mkdir -p frontend/public/data
+          if curl -fsSL --max-time 15 "$PREVIOUS_SNAPSHOT_URL" -o frontend/public/data/jobs-snapshot.json \
+            && node -e "const d = JSON.parse(require('fs').readFileSync('frontend/public/data/jobs-snapshot.json','utf8')); if (!Array.isArray(d.jobs)) process.exit(1);"; then
+            echo "Reused existing live snapshot for fast UI deploy."
+            echo "reused=true" >> "$GITHUB_OUTPUT"
+          else
+            rm -f frontend/public/data/jobs-snapshot.json
+            echo "No live snapshot found yet — falling back to full crawl."
+            echo "reused=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install backend dependencies
+        if: github.event_name != 'push' || steps.reuse_snapshot.outputs.reused != 'true'
+        run: npm --prefix backend ci
 
       - name: Crawl live 24h-48h Israeli & remote jobs snapshot
+        if: github.event_name != 'push' || steps.reuse_snapshot.outputs.reused != 'true'
+        timeout-minutes: 6
         env:
           FRESHNESS_HOURS: "48"
           PREVIOUS_SNAPSHOT_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/data/jobs-snapshot.json
         run: npm --prefix backend run crawl:snapshot
+
+      - name: Install frontend dependencies
+        run: npm --prefix frontend ci
 
       - name: Build static SPA for GitHub Pages
         env:
