@@ -135,6 +135,86 @@ async function callGeminiRestJson<T>(apiKey: string, model: string, prompt: stri
   throw new Error(lastErrorText || 'Gemini request failed');
 }
 
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+const CV_OCR_PROMPT_BROWSER = `חלץ את כל הטקסט מתוך קובץ קורות החיים המצורף (PDF סרוק/תמונה או עיצוב Canva), במדויק מילה במילה בעברית ובאנגלית כפי שהוא מופיע במסמך.
+שמור על הפרדת עמודות ושורות ברורה (שם מלא, פרטי קשר, תקציר, השכלה, ניסיון, מיומנויות, התנדבות, שפות).
+אל תמציא פרטים ואל תדלג על מספרים, אימייל או טלפון. החזר אך ורק את הטקסט המחולץ כטקסט נקי (ללא עטיפת markdown).`;
+
+export async function ocrCvWithGeminiBrowser(
+  file: File,
+  mimeType: string,
+  apiKey: string,
+  model: string,
+): Promise<string> {
+  const trimmed = apiKey.trim();
+  if (!trimmed) {
+    throw new Error(
+      'קובץ קורות החיים הוא PDF סרוק / תמונה (למשל מ-Canva) ללא שכבת טקסט. כדי לקרוא אותו אוטומטית (OCR), הזן מפתח Google Gemini API חינמי במסך ההגדרות — או העלה PDF טקסטואלי / DOCX.',
+    );
+  }
+
+  const base64 = arrayBufferToBase64(await file.arrayBuffer());
+  const models = getModelCandidates(model);
+  let lastErrorText = '';
+
+  for (const m of models) {
+    const candidates = getEndpointCandidates(trimmed, m);
+    for (const candidate of candidates) {
+      let lastStatus = 0;
+      for (let retry = 0; retry < 2; retry++) {
+        const res = await fetch(candidate.url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [
+              {
+                role: 'user',
+                parts: [
+                  { inline_data: { mime_type: mimeType, data: base64 } },
+                  { text: CV_OCR_PROMPT_BROWSER },
+                ],
+              },
+            ],
+            generationConfig: { temperature: 0.1 },
+          }),
+        });
+
+        if (res.ok) {
+          const json = (await res.json()) as {
+            candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+          };
+          const text = (json.candidates?.[0]?.content?.parts?.[0]?.text || '').trim();
+          if (text) return text;
+        }
+
+        lastStatus = res.status;
+        const errText = await res.text().catch(() => '');
+        lastErrorText = `Gemini OCR HTTP ${res.status}: ${errText.slice(0, 200)}`;
+        if ([429, 500, 502, 503, 504].includes(res.status) && retry === 0) {
+          await sleep(1200);
+          continue;
+        }
+        break;
+      }
+
+      if (![400, 401, 403, 404].includes(lastStatus)) {
+        break;
+      }
+    }
+  }
+
+  throw new Error(lastErrorText || 'שגיאה בקריאת קובץ קורות החיים הסרוק באמצעות Gemini OCR');
+}
+
 export async function testGeminiConnectionBrowser(
   apiKey: string,
   model: string,

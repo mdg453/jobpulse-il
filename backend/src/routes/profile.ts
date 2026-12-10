@@ -21,6 +21,7 @@ import {
   applyQuestionAnswerToProfile,
   continueInterviewChat,
   ensureBilingualSearchTerms,
+  ocrCvWithGemini,
   parseCvAndFindGaps,
 } from '../services/geminiService.js';
 import { triggerCrawlNow } from '../services/scheduler.js';
@@ -54,7 +55,7 @@ profileRouter.post('/upload-cv', upload.single('cv'), async (req, res) => {
     const safeName = `${Date.now()}_${file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
     fs.writeFileSync(path.join(paths.uploadsDir, safeName), file.buffer);
 
-    const parsedText = await extractTextFromCv(file.buffer, file.originalname, file.mimetype);
+    const parsedText = await extractTextFromCv(file.buffer, file.originalname, file.mimetype, ocrCvWithGemini);
     const { profile, questions, usedFallback } = await parseCvAndFindGaps(
       parsedText.text,
       file.originalname,

@@ -12,21 +12,49 @@ export function detectLanguageBrowser(text: string): 'he' | 'en' {
   return heMatches > Math.max(15, latinMatches * 0.25) ? 'he' : 'en';
 }
 
-export async function extractTextFromCvBrowser(file: File): Promise<{ text: string; language: 'he' | 'en' }> {
+export function inferImageOrPdfMimeBrowser(file: File): string | null {
   const lower = file.name.toLowerCase();
+  const mt = (file.type || '').toLowerCase();
+  if (lower.endsWith('.pdf') || mt === 'application/pdf') return 'application/pdf';
+  if (lower.endsWith('.png') || mt === 'image/png') return 'image/png';
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg') || mt === 'image/jpeg') return 'image/jpeg';
+  if (lower.endsWith('.webp') || mt === 'image/webp') return 'image/webp';
+  return null;
+}
+
+export async function extractTextFromCvBrowser(
+  file: File,
+  ocrFallback?: (file: File, mimeType: string) => Promise<string>,
+): Promise<{ text: string; language: 'he' | 'en' }> {
+  const lower = file.name.toLowerCase();
+  const binaryMime = inferImageOrPdfMimeBrowser(file);
   let raw = '';
 
-  if (lower.endsWith('.pdf') || file.type === 'application/pdf') {
-    const buffer = await file.arrayBuffer();
-    const doc = await pdfjsLib.getDocument({ data: new Uint8Array(buffer) }).promise;
-    const pages: string[] = [];
-    for (let i = 1; i <= doc.numPages; i++) {
-      const page = await doc.getPage(i);
-      const content = await page.getTextContent();
-      const strings = content.items.map((item) => ('str' in item ? item.str : '')).filter(Boolean);
-      pages.push(strings.join(' '));
+  if (binaryMime && binaryMime.startsWith('image/')) {
+    if (!ocrFallback) {
+      throw new Error(
+        'העלאת תמונת קורות חיים (PNG/JPG) דורשת מפתח Google Gemini API בהגדרות כדי לבצע OCR.',
+      );
     }
-    raw = pages.join('\n');
+    raw = await ocrFallback(file, binaryMime);
+  } else if (binaryMime === 'application/pdf') {
+    try {
+      const buffer = await file.arrayBuffer();
+      const doc = await pdfjsLib.getDocument({ data: new Uint8Array(buffer) }).promise;
+      const pages: string[] = [];
+      for (let i = 1; i <= doc.numPages; i++) {
+        const page = await doc.getPage(i);
+        const content = await page.getTextContent();
+        const strings = content.items.map((item) => ('str' in item ? item.str : '')).filter(Boolean);
+        pages.push(strings.join(' '));
+      }
+      raw = pages.join('\n');
+    } catch {
+      raw = '';
+    }
+    if (raw.replace(/\s+/g, '').length < 30 && ocrFallback) {
+      raw = await ocrFallback(file, 'application/pdf');
+    }
   } else if (
     lower.endsWith('.docx') ||
     file.type === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
@@ -44,7 +72,9 @@ export async function extractTextFromCvBrowser(file: File): Promise<{ text: stri
     .trim();
 
   if (!normalized) {
-    throw new Error('לא הצלחנו לחלץ טקסט מקובץ קורות החיים. נסה קובץ PDF טקסטואלי, DOCX או TXT.');
+    throw new Error(
+      'קובץ קורות החיים הוא PDF סרוק / תמונה (למשל מ-Canva) ללא שכבת טקסט. כדי לקרוא אותו אוטומטית (OCR), הזן מפתח Google Gemini API חינמי בהגדרות — או העלה PDF טקסטואלי / DOCX.',
+    );
   }
 
   return {

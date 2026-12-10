@@ -145,7 +145,7 @@ export function ProfileAndInterview({
 
       {/* Upload Section */}
       <section className="card">
-        <h2 className="card-title">1. העלאת קורות חיים (PDF / DOCX / TXT)</h2>
+        <h2 className="card-title">1. העלאת קורות חיים (PDF כולל סרוק/Canva, DOCX, TXT או תמונה)</h2>
         <div
           className={`dropzone ${dragActive ? 'active' : ''}`}
           onDragOver={(e) => {
@@ -172,7 +172,7 @@ export function ProfileAndInterview({
           <input
             ref={fileInputRef}
             type="file"
-            accept=".pdf,.docx,.txt,.md"
+            accept=".pdf,.docx,.txt,.md,.png,.jpg,.jpeg,.webp"
             className="visually-hidden"
             onChange={(e) => {
               const f = e.target.files?.[0];

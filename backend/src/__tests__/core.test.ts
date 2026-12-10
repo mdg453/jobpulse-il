@@ -164,6 +164,31 @@ describe('CV Parser & Gemini Fallbacks', () => {
     assert.equal(detectLanguage('Senior Backend Engineer with Go and Kubernetes in Tel Aviv'), 'en');
   });
 
+  it('uses Gemini OCR fallback for image/flattened Canva PDFs and image CVs', async () => {
+    const fakeImagePdf = Buffer.from('%PDF-1.4\n%%EOF', 'utf-8');
+    let calledMime = '';
+    const ocrRes = await extractTextFromCv(fakeImagePdf, 'canva_cv.pdf', 'application/pdf', async (_buf, mime) => {
+      calledMime = mime;
+      return 'מושקי כהן פז\nבוגרת תואר שני בפסיכולוגיה מחקרית\nWestern Blot, Real-Time PCR, R';
+    });
+    assert.equal(calledMime, 'application/pdf');
+    assert.equal(ocrRes.language, 'he');
+    assert.ok(ocrRes.text.includes('פסיכולוגיה'));
+
+    const fakePng = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
+    const imgRes = await extractTextFromCv(fakePng, 'resume.png', 'image/png', async (_buf, mime) => {
+      assert.equal(mime, 'image/png');
+      return 'Maya Levi\nProduct Manager\nB2B SaaS, SQL';
+    });
+    assert.equal(imgRes.language, 'en');
+    assert.ok(imgRes.text.includes('Product Manager'));
+
+    await assert.rejects(
+      () => extractTextFromCv(fakeImagePdf, 'canva_cv.pdf', 'application/pdf'),
+      /Canva|OCR|Gemini/,
+    );
+  });
+
   it('produces valid clarifying questions and heuristic scores without Gemini key', async () => {
     updateSettings({ geminiApiKey: '' });
     const parsed = await parseCvAndFindGaps(

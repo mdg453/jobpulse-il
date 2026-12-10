@@ -146,6 +146,65 @@ async function callGeminiJson<T>(prompt: string): Promise<T> {
   throw lastErr;
 }
 
+const CV_OCR_PROMPT = `חלץ את כל הטקסט מתוך קובץ קורות החיים המצורף (PDF סרוק/תמונה או עיצוב Canva), במדויק מילה במילה בעברית ובאנגלית כפי שהוא מופיע במסמך.
+שמור על הפרדת עמודות ושורות ברורה (שם מלא, פרטי קשר, תקציר, השכלה, ניסיון, מיומנויות, התנדבות, שפות).
+אל תמציא פרטים ואל תדלג על מספרים, אימייל או טלפון. החזר אך ורק את הטקסט המחולץ כטקסט נקי (ללא עטיפת markdown).`;
+
+export async function ocrCvWithGemini(buffer: Buffer, mimeType: string): Promise<string> {
+  const apiKey = getEffectiveGeminiApiKey();
+  if (!apiKey) {
+    throw new Error(
+      'קובץ קורות החיים הוא PDF סרוק / תמונה (למשל מ-Canva) ללא שכבת טקסט. כדי לקרוא אותו אוטומטית (OCR), הזן מפתח Google Gemini API חינמי במסך ההגדרות — או העלה PDF טקסטואלי / DOCX.',
+    );
+  }
+
+  const settings = getSettings();
+  const models = getModelCandidates(settings.geminiModel);
+  const attempts = getClientModes(apiKey);
+  const base64Data = buffer.toString('base64');
+  let lastErr: unknown;
+
+  for (const model of models) {
+    for (const attempt of attempts) {
+      for (let retry = 0; retry < 2; retry++) {
+        try {
+          const response = await attempt.ai.models.generateContent({
+            model,
+            contents: [
+              {
+                role: 'user',
+                parts: [
+                  { inlineData: { mimeType, data: base64Data } },
+                  { text: CV_OCR_PROMPT },
+                ],
+              },
+            ],
+            config: { temperature: 0.1 },
+          });
+          const text = (response.text || '').trim();
+          if (text) {
+            lastGeminiError = null;
+            return text;
+          }
+        } catch (err) {
+          lastErr = err;
+          if (isTransientError(err) && retry === 0) {
+            await sleep(1200);
+            continue;
+          }
+          break;
+        }
+      }
+      if (!isEndpointOrAuthError(lastErr)) {
+        break;
+      }
+    }
+  }
+
+  lastGeminiError = lastErr instanceof Error ? lastErr.message : String(lastErr);
+  throw lastErr instanceof Error ? lastErr : new Error('שגיאה בקריאת קובץ קורות החיים הסרוק באמצעות Gemini OCR');
+}
+
 export async function testGeminiConnection(
   overrideKey?: string,
   overrideModel?: string,

@@ -15,6 +15,7 @@ import {
   applyQuestionAnswerToProfileBrowser,
   continueInterviewChatBrowser,
   generateTailoredPackBrowser,
+  ocrCvWithGeminiBrowser,
   parseCvAndFindGapsBrowser,
   scoreAndSummarizeJobsBrowser,
 } from './geminiBrowser';
@@ -143,13 +144,16 @@ export function resetServerlessHistory(): void {
 }
 
 export async function uploadCvServerless(file: File) {
-  const parsed = await extractTextFromCvBrowser(file);
   const settings = getServerlessSettings();
+  const apiKey = getServerlessGeminiKey();
+  const parsed = await extractTextFromCvBrowser(file, (f, mimeType) =>
+    ocrCvWithGeminiBrowser(f, mimeType, apiKey, settings.geminiModel),
+  );
   const { profile, questions, usedFallback } = await parseCvAndFindGapsBrowser(
     parsed.text,
     file.name,
     parsed.language,
-    getServerlessGeminiKey(),
+    apiKey,
     settings.geminiModel,
   );
   const greeting: ChatMessage = {
