@@ -63,6 +63,29 @@ async function runWithConcurrency<T>(tasks: Array<() => Promise<T>>, concurrency
   return results;
 }
 
+const BROWSER_HEAVY_ATS = new Set<CompanySource['atsType']>([
+  'drushim',
+  'alljobs',
+  'jobmaster',
+  'shatil',
+  'jobnet',
+  'gov_il',
+  'linkedin',
+  'custom_url',
+  'microsoft_careers',
+  'auto',
+]);
+
+function getSourceTimeoutMs(atsType: CompanySource['atsType']): number {
+  if (['drushim', 'alljobs', 'jobmaster', 'shatil', 'jobnet', 'gov_il', 'linkedin'].includes(atsType)) {
+    return 90_000;
+  }
+  if (['custom_url', 'microsoft_careers', 'workday', 'auto'].includes(atsType)) {
+    return 45_000;
+  }
+  return 25_000;
+}
+
 async function crawlSource(source: CompanySource, freshnessHours: number): Promise<{
   stat: CrawlSourceStat;
   jobs: RawJob[];
@@ -96,7 +119,12 @@ async function crawlSource(source: CompanySource, freshnessHours: number): Promi
   };
 
   try {
-    const outcome = await withTimeout(crawlWithAutoRepair(ctx), 25_000, 'Timeout (25s)');
+    const timeoutMs = getSourceTimeoutMs(source.atsType);
+    const outcome = await withTimeout(
+      crawlWithAutoRepair(ctx),
+      timeoutMs,
+      `Timeout (${Math.round(timeoutMs / 1000)}s)`,
+    );
     const res = outcome.result;
     if (outcome.repaired) {
       // Persist the discovered board on the in-memory source so the snapshot carries it to the next hourly run
@@ -177,10 +205,23 @@ async function main() {
 
   console.log(`[GitHubCrawl] Scanning ${sources.length} Israeli & remote sources (window=${freshnessHours}h)...`);
 
-  const outcomes = await runWithConcurrency(
-    sources.map((src) => () => crawlSource(src, freshnessHours)),
-    12,
-  );
+  type CrawlOutcome = Awaited<ReturnType<typeof crawlSource>>;
+  const outcomes: CrawlOutcome[] = new Array(sources.length);
+  const browserTasks: Array<() => Promise<void>> = [];
+  const apiTasks: Array<() => Promise<void>> = [];
+
+  sources.forEach((src, index) => {
+    const task = async () => {
+      outcomes[index] = await crawlSource(src, freshnessHours);
+    };
+    if (BROWSER_HEAVY_ATS.has(src.atsType)) {
+      browserTasks.push(task);
+    } else {
+      apiTasks.push(task);
+    }
+  });
+
+  await Promise.all([runWithConcurrency(apiTasks, 10), runWithConcurrency(browserTasks, 3)]);
 
   const seen = new Set<string>();
   const collected: SnapshotJob[] = [];

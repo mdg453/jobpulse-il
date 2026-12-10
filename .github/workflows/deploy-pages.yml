@@ -41,12 +41,12 @@ jobs:
         run: |
           mkdir -p frontend/public/data
           if curl -fsSL --max-time 15 "$PREVIOUS_SNAPSHOT_URL" -o frontend/public/data/jobs-snapshot.json \
-            && node -e "const d = JSON.parse(require('fs').readFileSync('frontend/public/data/jobs-snapshot.json','utf8')); if (!Array.isArray(d.jobs) || (d.freshnessHours || 0) < 168) process.exit(1);"; then
+            && node -e "const d = JSON.parse(require('fs').readFileSync('frontend/public/data/jobs-snapshot.json','utf8')); const broken = (d.sources || []).some(s => String(s.lastError || '').includes('Executable doesn')); if (!Array.isArray(d.jobs) || (d.freshnessHours || 0) < 168 || broken) process.exit(1);"; then
             echo "Reused existing live snapshot for fast UI deploy."
             echo "reused=true" >> "$GITHUB_OUTPUT"
           else
             rm -f frontend/public/data/jobs-snapshot.json
-            echo "No live 7-day snapshot found yet — falling back to full crawl."
+            echo "No healthy live 7-day snapshot found — falling back to full crawl."
             echo "reused=false" >> "$GITHUB_OUTPUT"
           fi
 
@@ -54,9 +54,20 @@ jobs:
         if: github.event_name != 'push' || steps.reuse_snapshot.outputs.reused != 'true'
         run: npm --prefix backend ci
 
+      - name: Cache Playwright browsers
+        if: github.event_name != 'push' || steps.reuse_snapshot.outputs.reused != 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ hashFiles('backend/package-lock.json') }}
+
+      - name: Install Playwright Chromium for Israeli & JS career boards
+        if: github.event_name != 'push' || steps.reuse_snapshot.outputs.reused != 'true'
+        run: npx --prefix backend playwright install --with-deps chromium
+
       - name: Crawl live 7-day Israeli & remote jobs snapshot
         if: github.event_name != 'push' || steps.reuse_snapshot.outputs.reused != 'true'
-        timeout-minutes: 6
+        timeout-minutes: 10
         env:
           FRESHNESS_HOURS: "168"
           PREVIOUS_SNAPSHOT_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/data/jobs-snapshot.json
