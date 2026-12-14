@@ -76,6 +76,29 @@ export function App() {
     void loadAll(hoursFilter);
   }, [hoursFilter, loadAll]);
 
+  useEffect(() => {
+    let cancelled = false;
+    void api
+      .syncServerlessSnapshotIfUpdated(hoursFilter)
+      .then(async (snap) => {
+        if (cancelled || !snap) return;
+        const [jobsRes, srcRes, runsRes] = await Promise.all([
+          api.listJobs({ hours: hoursFilter, decision: 'all' }),
+          api.listSources(),
+          api.getCrawlRuns(),
+        ]);
+        if (cancelled) return;
+        setJobs(jobsRes.jobs);
+        setSources(srcRes.sources);
+        setRuns(runsRes.runs);
+        if (snap.generatedAt) setLastCrawlAt(snap.generatedAt);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [hoursFilter]);
+
   const handleSseEvent = useCallback((evt: SsePayload) => {
     if (evt.type === 'history_reset') {
       setJobs([]);

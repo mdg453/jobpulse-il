@@ -44,7 +44,6 @@ export type AppMode = 'backend' | 'serverless';
 let resolvedMode: AppMode | null = null;
 let unreachableBackendUrl: string | null = null;
 let lastSyncedServerlessHours = 0;
-let initialSnapshotLoaded = false;
 
 export function getUnreachableBackendUrl(): string | null {
   return unreachableBackendUrl;
@@ -113,7 +112,14 @@ export async function detectAppMode(): Promise<AppMode> {
     return 'serverless';
   }
 
-  // Probe local Vite proxy /api/health when running locally; on GitHub Pages this returns 404 -> seamlessly switch to serverless mode
+  // On *.github.io there is never a same-origin /api/health server; switch to serverless instantaneously (0ms)
+  if (typeof window !== 'undefined' && window.location.hostname.endsWith('.github.io')) {
+    unreachableBackendUrl = null;
+    resolvedMode = 'serverless';
+    return 'serverless';
+  }
+
+  // Probe local Vite proxy /api/health when running locally; on static hosting this returns 404 -> seamlessly switch to serverless mode
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 1800);
@@ -191,12 +197,6 @@ export const api = {
       }>('/api/health');
     }
 
-    let generatedAt = getLastSnapshotGeneratedAt();
-    if (!initialSnapshotLoaded) {
-      const snap = await loadSnapshotAndScore(false);
-      initialSnapshotLoaded = true;
-      generatedAt = snap.generatedAt;
-    }
     const { profile } = getServerlessProfileBundle();
     const settings = getServerlessSettings();
     return {
@@ -204,7 +204,7 @@ export const api = {
       hasProfile: Boolean(profile),
       hasGeminiKey: settings.hasGeminiKey,
       crawlerRunning: false,
-      lastCrawlAt: generatedAt,
+      lastCrawlAt: getLastSnapshotGeneratedAt(),
       authRequired: false,
     };
   },
@@ -243,8 +243,21 @@ export const api = {
 
   syncServerlessAfterCvUpload: async (hours = 24, onProgress?: (msg: string) => void) => {
     const snap = await loadSnapshotAndScore(true, { hoursFilter: hours, onProgress });
-    initialSnapshotLoaded = true;
     lastSyncedServerlessHours = Math.max(lastSyncedServerlessHours, hours || 24);
+    return snap;
+  },
+
+  syncServerlessSnapshotIfUpdated: async (hours = 24, onProgress?: (msg: string) => void) => {
+    const mode = await detectAppMode();
+    if (mode !== 'serverless') return null;
+    const targetHours = hours || 24;
+    const skipIfSame = targetHours <= lastSyncedServerlessHours && listJobsServerless(0).length > 0;
+    const snap = await loadSnapshotAndScore(false, {
+      hoursFilter: targetHours,
+      skipScoringIfSameSnapshot: skipIfSame,
+      onProgress,
+    });
+    lastSyncedServerlessHours = Math.max(lastSyncedServerlessHours, hours === 0 ? 168 : targetHours);
     return snap;
   },
 
@@ -321,11 +334,6 @@ export const api = {
       return apiFetch<{ jobs: JobPosting[] }>(`/api/jobs?${qs.toString()}`);
     }
     const targetHours = params.hours ?? 24;
-    if (targetHours === 0 || targetHours > lastSyncedServerlessHours) {
-      await loadSnapshotAndScore(false, { hoursFilter: targetHours });
-      initialSnapshotLoaded = true;
-      lastSyncedServerlessHours = targetHours === 0 ? 168 : Math.max(lastSyncedServerlessHours, targetHours);
-    }
     return { jobs: listJobsServerless(targetHours) };
   },
 
@@ -412,13 +420,7 @@ export const api = {
     if (mode === 'backend') {
       return apiFetch<{ running: boolean; runs: CrawlRun[] }>('/api/crawl/runs');
     }
-    const stored = getStoredServerlessRuns();
-    if (stored.length > 0 || initialSnapshotLoaded) {
-      return { running: false, runs: stored };
-    }
-    const snap = await loadSnapshotAndScore(false);
-    initialSnapshotLoaded = true;
-    return { running: false, runs: snap.runs };
+    return { running: false, runs: getStoredServerlessRuns() };
   },
 
   listSources: async () => {
@@ -426,13 +428,7 @@ export const api = {
     if (mode === 'backend') {
       return apiFetch<{ sources: CompanySource[] }>('/api/sources');
     }
-    const stored = getStoredServerlessSources();
-    if (stored.length > 0 || initialSnapshotLoaded) {
-      return { sources: stored };
-    }
-    const snap = await loadSnapshotAndScore(false);
-    initialSnapshotLoaded = true;
-    return { sources: snap.sources };
+    return { sources: getStoredServerlessSources() };
   },
 
   addSource: async (payload: { name: string; atsType: CompanySource['atsType']; identifier: string; url?: string }) => {

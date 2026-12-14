@@ -388,8 +388,14 @@ let activeSnapshotPromise: Promise<SnapshotResult> | null = null;
 
 async function runLoadSnapshotAndScore(
   forceRescore = false,
-  options?: { hoursFilter?: number; liveCrawl?: boolean; onProgress?: (msg: string) => void },
+  options?: {
+    hoursFilter?: number;
+    liveCrawl?: boolean;
+    skipScoringIfSameSnapshot?: boolean;
+    onProgress?: (msg: string) => void;
+  },
 ): Promise<SnapshotResult> {
+  const prevGeneratedAt = getLastSnapshotGeneratedAt();
   const baseUrl = import.meta.env.BASE_URL || './';
   const snapshotUrl = `${baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`}data/jobs-snapshot.json?t=${Date.now()}`;
 
@@ -434,6 +440,24 @@ async function runLoadSnapshotAndScore(
       .slice(0, 5)
       .map((r, idx) => compactRun(r, idx === 0));
     writeJson(KEYS.runs, mergedRuns);
+  }
+
+  if (
+    !forceRescore &&
+    !options?.liveCrawl &&
+    options?.skipScoringIfSameSnapshot &&
+    snapshot?.generatedAt &&
+    snapshot.generatedAt === prevGeneratedAt &&
+    storedJobs.length > 0
+  ) {
+    return {
+      jobs: storedJobs,
+      sources: readJson<CompanySource[]>(KEYS.sources, []),
+      runs: readJson<CrawlRun[]>(KEYS.runs, []),
+      generatedAt: snapshot.generatedAt,
+      liveCrawledSources: 0,
+      newJobsAdded: 0,
+    };
   }
 
   let liveCrawledSources = 0;
@@ -554,7 +578,12 @@ async function runLoadSnapshotAndScore(
 
 export async function loadSnapshotAndScore(
   forceRescore = false,
-  options?: { hoursFilter?: number; liveCrawl?: boolean; onProgress?: (msg: string) => void },
+  options?: {
+    hoursFilter?: number;
+    liveCrawl?: boolean;
+    skipScoringIfSameSnapshot?: boolean;
+    onProgress?: (msg: string) => void;
+  },
 ): Promise<SnapshotResult> {
   if (activeSnapshotPromise && !forceRescore && !options?.liveCrawl) {
     return activeSnapshotPromise;
