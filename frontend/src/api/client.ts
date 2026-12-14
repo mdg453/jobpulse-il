@@ -284,7 +284,7 @@ export const api = {
       );
     }
     const res = bulkAnswerServerless(answers);
-    await loadSnapshotAndScore(true);
+    void loadSnapshotAndScore(true).catch(() => undefined);
     return res;
   },
 
@@ -297,7 +297,7 @@ export const api = {
       });
     }
     const res = await sendChatServerless(message);
-    await loadSnapshotAndScore(true);
+    void loadSnapshotAndScore(true).catch(() => undefined);
     return res;
   },
 
@@ -488,8 +488,8 @@ export const api = {
       });
     }
     const settings = updateServerlessSettings(payload);
-    if (payload.geminiApiKey) {
-      await loadSnapshotAndScore(true);
+    if (payload.geminiApiKey && getServerlessProfileBundle().profile) {
+      void loadSnapshotAndScore(true).catch(() => undefined);
     }
     return { settings };
   },

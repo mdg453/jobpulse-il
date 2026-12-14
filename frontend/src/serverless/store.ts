@@ -58,39 +58,87 @@ function trimJobsPayload(jobs: JobPosting[], maxItems: number, maxDescChars: num
   }));
 }
 
-function writeJson(key: string, value: unknown): void {
-  const serialize = (val: unknown) => JSON.stringify(val);
+const CRITICAL_KEYS = new Set([
+  KEYS.geminiKey,
+  KEYS.profile,
+  KEYS.settings,
+  KEYS.questions,
+  KEYS.chat,
+  KEYS.githubPat,
+  KEYS.githubRepo,
+]);
+
+function safeSetItem(key: string, raw: string): void {
   try {
-    localStorage.setItem(key, serialize(value));
+    localStorage.setItem(key, raw);
     return;
   } catch {
-    // QuotaExceededError fallback: free bulky cache keys and shrink stored jobs so critical state (e.g. profile) always persists
+    // QuotaExceededError fallback: free bulky cache keys and shrink stored jobs so critical user data always persists
     try {
       if (key !== KEYS.packs) localStorage.removeItem(KEYS.packs);
       if (key !== KEYS.runs) localStorage.removeItem(KEYS.runs);
       if (key !== KEYS.jobs) {
         const existingJobs = readJson<JobPosting[]>(KEYS.jobs, []);
         if (existingJobs.length > 0) {
-          localStorage.setItem(KEYS.jobs, serialize(trimJobsPayload(existingJobs, 80, 500)));
+          localStorage.setItem(KEYS.jobs, JSON.stringify(trimJobsPayload(existingJobs, 80, 500)));
         }
       }
-      const nextValue =
-        key === KEYS.jobs && Array.isArray(value)
-          ? trimJobsPayload(value as JobPosting[], 120, 600)
-          : value;
-      localStorage.setItem(key, serialize(nextValue));
+      localStorage.setItem(key, raw);
     } catch {
-      if (key === KEYS.profile) {
-        // Last resort for CV profile: clear all cached jobs/sources/runs so the user's CV is never lost
+      if (CRITICAL_KEYS.has(key)) {
         localStorage.removeItem(KEYS.jobs);
         localStorage.removeItem(KEYS.sources);
         localStorage.removeItem(KEYS.runs);
         localStorage.removeItem(KEYS.packs);
-        localStorage.setItem(key, serialize(value));
+        localStorage.setItem(key, raw);
       }
     }
   }
 }
+
+function writeJson(key: string, value: unknown): void {
+  const serialize = (val: unknown) => JSON.stringify(val);
+  try {
+    localStorage.setItem(key, serialize(value));
+    return;
+  } catch {
+    const nextValue =
+      key === KEYS.jobs && Array.isArray(value)
+        ? trimJobsPayload(value as JobPosting[], 120, 600)
+        : value;
+    safeSetItem(key, serialize(nextValue));
+  }
+}
+
+function compactLegacyLocalStorage(): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    const rawRuns = localStorage.getItem(KEYS.runs);
+    if (rawRuns) {
+      const runs = JSON.parse(rawRuns) as CrawlRun[];
+      if (Array.isArray(runs) && (runs.length > 5 || runs.slice(1).some((r) => (r.sourceStats?.length || 0) > 0))) {
+        const compacted = runs.slice(0, 5).map((r, idx) => (idx === 0 ? r : { ...r, sourceStats: [] }));
+        safeSetItem(KEYS.runs, JSON.stringify(compacted));
+      }
+    }
+    const rawJobs = localStorage.getItem(KEYS.jobs);
+    if (rawJobs && rawJobs.length > 900_000) {
+      const jobs = JSON.parse(rawJobs) as JobPosting[];
+      if (Array.isArray(jobs)) {
+        safeSetItem(KEYS.jobs, JSON.stringify(trimJobsPayload(jobs, 300, 1000)));
+      }
+    } else if (rawJobs) {
+      const jobs = JSON.parse(rawJobs) as JobPosting[];
+      if (Array.isArray(jobs) && jobs.length > 350) {
+        safeSetItem(KEYS.jobs, JSON.stringify(trimJobsPayload(jobs, 300, 1000)));
+      }
+    }
+  } catch {
+    // ignore corrupted legacy cache
+  }
+}
+
+compactLegacyLocalStorage();
 
 export function detectDefaultGithubRepo(): string {
   const saved = localStorage.getItem(KEYS.githubRepo);
@@ -111,8 +159,8 @@ export function getGithubIntegration(): { repo: string; token: string } {
 }
 
 export function setGithubIntegration(repo: string, token: string): void {
-  if (repo.trim()) localStorage.setItem(KEYS.githubRepo, repo.trim());
-  if (token.trim()) localStorage.setItem(KEYS.githubPat, token.trim());
+  if (repo.trim()) safeSetItem(KEYS.githubRepo, repo.trim());
+  if (token.trim()) safeSetItem(KEYS.githubPat, token.trim());
   else localStorage.removeItem(KEYS.githubPat);
 }
 
@@ -145,7 +193,7 @@ export function getServerlessSettings(): AppSettings {
 
 export function updateServerlessSettings(payload: UpdateSettingsPayload): AppSettings {
   if (payload.geminiApiKey !== undefined) {
-    if (payload.geminiApiKey.trim()) localStorage.setItem(KEYS.geminiKey, payload.geminiApiKey.trim());
+    if (payload.geminiApiKey.trim()) safeSetItem(KEYS.geminiKey, payload.geminiApiKey.trim());
     else localStorage.removeItem(KEYS.geminiKey);
   }
   const current = getServerlessSettings();
@@ -375,11 +423,7 @@ async function runLoadSnapshotAndScore(
     writeJson(KEYS.sources, snapshot.sources);
   }
   if (snapshot?.generatedAt) {
-    try {
-      localStorage.setItem(KEYS.lastGeneratedAt, snapshot.generatedAt);
-    } catch {
-      // ignore storage quota
-    }
+    safeSetItem(KEYS.lastGeneratedAt, snapshot.generatedAt);
   }
   if (snapshot) {
     const existingRuns = readJson<CrawlRun[]>(KEYS.runs, []);

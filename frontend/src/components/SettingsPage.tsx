@@ -102,13 +102,28 @@ export function SettingsPage({ settings, onUpdated, onReconnectBackend }: Settin
   async function handleTestGemini() {
     setTestingKey(true);
     setTestResult(null);
+    setErrNotice(null);
+    const enteredKey = geminiApiKey.trim();
     try {
-      const res = await api.testGemini(geminiApiKey.trim() || undefined, geminiModel);
+      const res = await api.testGemini(enteredKey || undefined, geminiModel);
       if (res.ok) {
-        setTestResult({
-          ok: true,
-          message: `מחובר בהצלחה ל-Gemini (${res.model}${res.mode === 'vertex_express' ? ' • Vertex Express' : ''})!`,
-        });
+        if (enteredKey) {
+          const updated = await api.updateSettings({
+            geminiApiKey: enteredKey,
+            ...(res.model && res.model !== geminiModel ? { geminiModel: res.model } : {}),
+          });
+          setGeminiApiKey('');
+          onUpdated(updated.settings);
+          setTestResult({
+            ok: true,
+            message: `מחובר בהצלחה ל-Gemini (${res.model}${res.mode === 'vertex_express' ? ' • Vertex Express' : ''}) והמפתח נשמר אוטומטית בדפדפן!`,
+          });
+        } else {
+          setTestResult({
+            ok: true,
+            message: `מחובר בהצלחה ל-Gemini (${res.model}${res.mode === 'vertex_express' ? ' • Vertex Express' : ''})!`,
+          });
+        }
       } else {
         setTestResult({
           ok: false,
@@ -156,7 +171,7 @@ export function SettingsPage({ settings, onUpdated, onReconnectBackend }: Settin
       onReconnectBackend();
       setSavedNotice(
         mode === 'serverless'
-          ? 'מפתח ה-Gemini וההגדרות נשמרו בדפדפן שלך! המשרות עודכנו בהתאם.'
+          ? 'מפתח ה-Gemini וההגדרות נשמרו מקומית בדפדפן שלך!'
           : 'הגדרות השרת נשמרו והמתזמן עודכן!',
       );
     } catch (err) {
@@ -387,7 +402,7 @@ export function SettingsPage({ settings, onUpdated, onReconnectBackend }: Settin
           <div style={{ display: 'flex', gap: '0.65rem', flexWrap: 'wrap', alignItems: 'center' }}>
             <button type="submit" className="btn btn-primary" disabled={saving}>
               <Save size={16} />
-              {saving ? 'שומר ומדרג משרות...' : 'שמור הגדרות'}
+              {saving ? 'שומר...' : 'שמור הגדרות'}
             </button>
 
             <button type="button" className="btn" onClick={() => void handleTestGemini()} disabled={testingKey}>
