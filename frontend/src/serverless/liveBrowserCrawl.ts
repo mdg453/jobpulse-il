@@ -398,7 +398,9 @@ export async function runLiveBrowserCrawl(
         failedSources++;
       } finally {
         done++;
-        onProgress?.(`סורק בלייב (${windowLabel}): ${done}/${eligible.length} מקורות (${current.name})...`);
+        onProgress?.(
+          `סורק בלייב בדפדפן (${windowLabel}): ${done}/${eligible.length} לוחות פתוחים (${current.name}) + מאגר 120 המקורות...`,
+        );
       }
     }
   });

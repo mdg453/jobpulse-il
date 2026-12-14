@@ -606,22 +606,29 @@ export async function runServerlessLiveScan(
   onProgress?: (msg: string) => void,
 ): Promise<{
   dispatched: boolean;
+  dispatchError?: string;
   liveCrawledSources: number;
   newJobsAdded: number;
   totalMatching: number;
+  totalSources: number;
 }> {
   updateServerlessSettings({ freshnessHours: hours });
-  const dispatched = await triggerCloudCrawlDispatch().catch(() => false);
+  const dispatchRes = await triggerCloudCrawlDispatch().catch((err) => ({
+    dispatched: false,
+    error: err instanceof Error ? err.message : 'שגיאה בחיבור ל-GitHub Actions',
+  }));
   const result = await loadSnapshotAndScore(false, {
     hoursFilter: hours,
     liveCrawl: true,
     onProgress,
   });
   return {
-    dispatched,
+    dispatched: dispatchRes.dispatched,
+    dispatchError: dispatchRes.error,
     liveCrawledSources: result.liveCrawledSources,
     newJobsAdded: result.newJobsAdded,
     totalMatching: result.jobs.length,
+    totalSources: result.sources.length,
   };
 }
 
@@ -724,9 +731,9 @@ export async function applyBatchServerless(jobIds: string[]): Promise<void> {
   }
 }
 
-export async function triggerCloudCrawlDispatch(): Promise<boolean> {
+export async function triggerCloudCrawlDispatch(): Promise<{ dispatched: boolean; error?: string }> {
   const { repo, token } = getGithubIntegration();
-  if (!token || !repo) return false;
+  if (!token || !repo) return { dispatched: false };
   const res = await fetch(`https://api.github.com/repos/${repo}/actions/workflows/deploy-pages.yml/dispatches`, {
     method: 'POST',
     headers: {
@@ -736,5 +743,10 @@ export async function triggerCloudCrawlDispatch(): Promise<boolean> {
     },
     body: JSON.stringify({ ref: 'main' }),
   });
-  return res.ok;
+  if (res.ok) return { dispatched: true };
+  const error =
+    res.status === 403 || res.status === 401
+      ? `טוקן GitHub נדחה (HTTP ${res.status} — ודא שיש הרשאת Actions: Read and write)`
+      : `שגיאת GitHub Actions (HTTP ${res.status})`;
+  return { dispatched: false, error };
 }

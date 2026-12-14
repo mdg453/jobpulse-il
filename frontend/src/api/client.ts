@@ -399,7 +399,14 @@ export const api = {
   runCrawl: async (freshnessHours?: number, onProgress?: (msg: string) => void) => {
     const mode = await detectAppMode();
     if (mode === 'backend') {
-      return apiFetch<{ started: boolean; liveCrawledSources?: number; newJobsAdded?: number }>('/api/crawl/run', {
+      return apiFetch<{
+        started: boolean;
+        dispatched?: boolean;
+        dispatchError?: string;
+        liveCrawledSources?: number;
+        newJobsAdded?: number;
+        totalSources?: number;
+      }>('/api/crawl/run', {
         method: 'POST',
         body: freshnessHours !== undefined ? JSON.stringify({ freshnessHours }) : undefined,
       });
@@ -410,8 +417,10 @@ export const api = {
     return {
       started: true,
       dispatched: scanRes.dispatched,
+      dispatchError: scanRes.dispatchError,
       liveCrawledSources: scanRes.liveCrawledSources,
       newJobsAdded: scanRes.newJobsAdded,
+      totalSources: scanRes.totalSources,
     };
   },
 

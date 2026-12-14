@@ -167,8 +167,11 @@ export function App() {
         await loadAll(targetHours);
         if (res.liveCrawledSources !== undefined) {
           setRescoreNotice(
-            `הסריקה (${windowLabel}) הסתיימה: נסרקו ${res.liveCrawledSources} לוחות חברות בלייב + מאגר שעתי, נמצאו ${res.newJobsAdded ?? 0} משרות חדשות.`,
+            `הסריקה (${windowLabel}) הסתיימה: נסרקו ${res.liveCrawledSources} לוחות בלייב בדפדפן + שולבו ${res.totalSources || 120} מקורות מהמאגר, נמצאו ${res.newJobsAdded ?? 0} משרות חדשות.${res.dispatched ? ' במקביל הוזנקה סריקה מלאה של כל 120 המקורות ב-GitHub Actions (תסתיים תוך כ-4–5 דקות).' : ''}`,
           );
+        }
+        if (res.dispatchError) {
+          setConnectionError(res.dispatchError);
         }
       }
     } catch (err) {
