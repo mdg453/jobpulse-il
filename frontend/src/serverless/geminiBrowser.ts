@@ -35,11 +35,31 @@ const DEFAULT_BROWSER_GEMINI_MODEL = 'gemini-4-hydrogen';
 
 function getModelCandidates(preferred?: string): string[] {
   const p = (preferred || DEFAULT_BROWSER_GEMINI_MODEL).trim();
-  return Array.from(new Set([p, 'gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.5-flash-lite']));
+  return Array.from(
+    new Set([
+      p,
+      'gemini-4-hydrogen',
+      'gemini-3.8-flash',
+      'gemini-3.7-flash',
+      'gemini-3.5-flash-lite',
+      'gemini-2.5-flash',
+      'gemini-2.5-flash-lite',
+    ]),
+  );
 }
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function fetchWithAbort(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function listAvailableGeminiModelsBrowser(apiKey: string): Promise<GeminiModelOption[]> {
@@ -83,7 +103,7 @@ function getEndpointCandidates(
     url: `https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${k}`,
     mode: 'ai_studio' as const,
   };
-  return apiKey.trim().startsWith('AQ.') ? [vertexExpress, aiStudio] : [aiStudio, vertexExpress];
+  return apiKey.trim().startsWith('AQ.') ? [vertexExpress, aiStudio] : [aiStudio];
 }
 
 async function callGeminiRestJson<T>(apiKey: string, model: string, prompt: string): Promise<T> {
@@ -95,17 +115,27 @@ async function callGeminiRestJson<T>(apiKey: string, model: string, prompt: stri
     for (const candidate of candidates) {
       let lastStatus = 0;
       for (let retry = 0; retry < 2; retry++) {
-        const res = await fetch(candidate.url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [{ role: 'user', parts: [{ text: prompt }] }],
-            generationConfig: {
-              responseMimeType: 'application/json',
-              temperature: 0.25,
+        let res: Response;
+        try {
+          res = await fetchWithAbort(
+            candidate.url,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                contents: [{ role: 'user', parts: [{ text: prompt }] }],
+                generationConfig: {
+                  responseMimeType: 'application/json',
+                  temperature: 0.25,
+                },
+              }),
             },
-          }),
-        });
+            25_000,
+          );
+        } catch (err) {
+          lastErrorText = err instanceof Error ? err.message : String(err);
+          break;
+        }
 
         if (res.ok) {
           const json = (await res.json()) as {
@@ -171,22 +201,32 @@ export async function ocrCvWithGeminiBrowser(
     for (const candidate of candidates) {
       let lastStatus = 0;
       for (let retry = 0; retry < 2; retry++) {
-        const res = await fetch(candidate.url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [
-              {
-                role: 'user',
-                parts: [
-                  { inline_data: { mime_type: mimeType, data: base64 } },
-                  { text: CV_OCR_PROMPT_BROWSER },
+        let res: Response;
+        try {
+          res = await fetchWithAbort(
+            candidate.url,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                contents: [
+                  {
+                    role: 'user',
+                    parts: [
+                      { inline_data: { mime_type: mimeType, data: base64 } },
+                      { text: CV_OCR_PROMPT_BROWSER },
+                    ],
+                  },
                 ],
-              },
-            ],
-            generationConfig: { temperature: 0.1 },
-          }),
-        });
+                generationConfig: { temperature: 0.1 },
+              }),
+            },
+            35_000,
+          );
+        } catch (err) {
+          lastErrorText = err instanceof Error ? err.message : String(err);
+          break;
+        }
 
         if (res.ok) {
           const json = (await res.json()) as {
@@ -230,14 +270,18 @@ export async function testGeminiConnectionBrowser(
     const candidates = getEndpointCandidates(trimmed, m);
     for (const candidate of candidates) {
       try {
-        const res = await fetch(candidate.url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [{ role: 'user', parts: [{ text: 'Reply with JSON: {"ok": true}' }] }],
-            generationConfig: { responseMimeType: 'application/json', temperature: 0 },
-          }),
-        });
+        const res = await fetchWithAbort(
+          candidate.url,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents: [{ role: 'user', parts: [{ text: 'Reply with JSON: {"ok": true}' }] }],
+              generationConfig: { responseMimeType: 'application/json', temperature: 0 },
+            }),
+          },
+          15_000,
+        );
         if (res.ok) {
           return { ok: true, mode: candidate.mode, model: m };
         }

@@ -33,6 +33,7 @@ const KEYS = {
   geminiKey: 'jobpulse_sl_gemini_key',
   githubPat: 'jobpulse_sl_github_pat',
   githubRepo: 'jobpulse_sl_github_repo',
+  lastGeneratedAt: 'jobpulse_sl_last_generated_at',
 };
 
 function genId(): string {
@@ -50,8 +51,45 @@ function readJson<T>(key: string, fallback: T): T {
   }
 }
 
+function trimJobsPayload(jobs: JobPosting[], maxItems: number, maxDescChars: number): JobPosting[] {
+  return jobs.slice(0, maxItems).map((j) => ({
+    ...j,
+    description: j.description ? j.description.slice(0, maxDescChars) : '',
+  }));
+}
+
 function writeJson(key: string, value: unknown): void {
-  localStorage.setItem(key, JSON.stringify(value));
+  const serialize = (val: unknown) => JSON.stringify(val);
+  try {
+    localStorage.setItem(key, serialize(value));
+    return;
+  } catch {
+    // QuotaExceededError fallback: free bulky cache keys and shrink stored jobs so critical state (e.g. profile) always persists
+    try {
+      if (key !== KEYS.packs) localStorage.removeItem(KEYS.packs);
+      if (key !== KEYS.runs) localStorage.removeItem(KEYS.runs);
+      if (key !== KEYS.jobs) {
+        const existingJobs = readJson<JobPosting[]>(KEYS.jobs, []);
+        if (existingJobs.length > 0) {
+          localStorage.setItem(KEYS.jobs, serialize(trimJobsPayload(existingJobs, 80, 500)));
+        }
+      }
+      const nextValue =
+        key === KEYS.jobs && Array.isArray(value)
+          ? trimJobsPayload(value as JobPosting[], 120, 600)
+          : value;
+      localStorage.setItem(key, serialize(nextValue));
+    } catch {
+      if (key === KEYS.profile) {
+        // Last resort for CV profile: clear all cached jobs/sources/runs so the user's CV is never lost
+        localStorage.removeItem(KEYS.jobs);
+        localStorage.removeItem(KEYS.sources);
+        localStorage.removeItem(KEYS.runs);
+        localStorage.removeItem(KEYS.packs);
+        localStorage.setItem(key, serialize(value));
+      }
+    }
+  }
 }
 
 export function detectDefaultGithubRepo(): string {
@@ -86,8 +124,7 @@ export function getServerlessSettings(): AppSettings {
   const stored = readJson<Partial<AppSettings>>(KEYS.settings, {});
   const key = getServerlessGeminiKey();
   const rawModel = stored.geminiModel || 'gemini-4-hydrogen';
-  const normalizedModel =
-    rawModel === 'gemini-2.5-flash' || rawModel === 'gemini-2.0-flash' ? 'gemini-4-hydrogen' : rawModel;
+  const normalizedModel = rawModel === 'gemini-2.0-flash' ? 'gemini-4-hydrogen' : rawModel;
   return {
     geminiApiKeyMasked: key ? (key.length > 8 ? `${key.slice(0, 4)}••••${key.slice(-4)}` : '••••') : '',
     hasGeminiKey: Boolean(key),
@@ -274,23 +311,46 @@ function buildBrowserKeywordTerms(profile: CandidateProfile | null): string[] {
   return Array.from(terms);
 }
 
-export async function loadSnapshotAndScore(
-  forceRescore = false,
-  options?: { hoursFilter?: number; liveCrawl?: boolean; onProgress?: (msg: string) => void },
-): Promise<{
+export function getStoredServerlessSources(): CompanySource[] {
+  return readJson<CompanySource[]>(KEYS.sources, []);
+}
+
+export function getStoredServerlessRuns(): CrawlRun[] {
+  return readJson<CrawlRun[]>(KEYS.runs, []);
+}
+
+export function getLastSnapshotGeneratedAt(): string | null {
+  return localStorage.getItem(KEYS.lastGeneratedAt);
+}
+
+function compactRun(run: CrawlRun, keepStats: boolean): CrawlRun {
+  return keepStats ? run : { ...run, sourceStats: [] };
+}
+
+type SnapshotResult = {
   jobs: JobPosting[];
   sources: CompanySource[];
   runs: CrawlRun[];
   generatedAt: string | null;
   liveCrawledSources: number;
   newJobsAdded: number;
-}> {
+};
+
+let activeSnapshotPromise: Promise<SnapshotResult> | null = null;
+
+async function runLoadSnapshotAndScore(
+  forceRescore = false,
+  options?: { hoursFilter?: number; liveCrawl?: boolean; onProgress?: (msg: string) => void },
+): Promise<SnapshotResult> {
   const baseUrl = import.meta.env.BASE_URL || './';
   const snapshotUrl = `${baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`}data/jobs-snapshot.json?t=${Date.now()}`;
 
   let snapshot: SnapshotPayload | null = null;
   try {
-    const res = await fetch(snapshotUrl);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12_000);
+    const res = await fetch(snapshotUrl, { signal: controller.signal });
+    clearTimeout(timer);
     if (res.ok) {
       snapshot = (await res.json()) as SnapshotPayload;
     }
@@ -314,11 +374,22 @@ export async function loadSnapshotAndScore(
   if (snapshot?.sources?.length) {
     writeJson(KEYS.sources, snapshot.sources);
   }
-  if (snapshot) {
-    const runs = readJson<CrawlRun[]>(KEYS.runs, []);
-    if (!runs.some((r) => r.id === snapshot!.run.id)) {
-      writeJson(KEYS.runs, [snapshot.run, ...runs].slice(0, 15));
+  if (snapshot?.generatedAt) {
+    try {
+      localStorage.setItem(KEYS.lastGeneratedAt, snapshot.generatedAt);
+    } catch {
+      // ignore storage quota
     }
+  }
+  if (snapshot) {
+    const existingRuns = readJson<CrawlRun[]>(KEYS.runs, []);
+    const mergedRuns = [
+      snapshot.run,
+      ...existingRuns.filter((r) => r.id !== snapshot!.run.id),
+    ]
+      .slice(0, 5)
+      .map((r, idx) => compactRun(r, idx === 0));
+    writeJson(KEYS.runs, mergedRuns);
   }
 
   let liveCrawledSources = 0;
@@ -370,13 +441,13 @@ export async function loadSnapshotAndScore(
       .filter((j) => !blocked.some((b) => j.company.toLowerCase().includes(b)))
       .map((j) => {
         const titleLower = j.title.toLowerCase();
-        const hay = `${titleLower} ${j.description.slice(0, 1400).toLowerCase()}`;
+        const hay = `${titleLower} ${j.description.slice(0, 1200).toLowerCase()}`;
         const hits = keywords.filter((kw) => titleLower.includes(kw) || hay.includes(kw)).length;
         return { j, hits };
       })
       .filter((x) => keywords.length === 0 || x.hits > 0)
       .sort((a, b) => b.hits - a.hits)
-      .slice(0, 120)
+      .slice(0, 48)
       .map((x) => x.j);
 
     for (let i = 0; i < prioritized.length; i += 8) {
@@ -404,6 +475,7 @@ export async function loadSnapshotAndScore(
         byDedup.set(raw.dedupKey, {
           ...raw,
           id: prev?.id || raw.id,
+          description: raw.description.slice(0, 1200),
           workModel: s.workModel !== 'unknown' ? s.workModel : raw.workModel,
           matchScore: s.matchScore,
           isRelevant: s.isRelevant && s.matchScore >= settings.minMatchScore,
@@ -424,16 +496,36 @@ export async function loadSnapshotAndScore(
   const finalJobs = Array.from(byDedup.values()).sort(
     (a, b) => b.matchScore - a.matchScore || Date.parse(b.publishedAt) - Date.parse(a.publishedAt),
   );
-  writeJson(KEYS.jobs, finalJobs.slice(0, 800));
+  writeJson(KEYS.jobs, trimJobsPayload(finalJobs, 350, 1200));
 
   return {
     jobs: finalJobs,
     sources: readJson<CompanySource[]>(KEYS.sources, []),
     runs: readJson<CrawlRun[]>(KEYS.runs, []),
-    generatedAt: snapshot?.generatedAt || null,
+    generatedAt: snapshot?.generatedAt || getLastSnapshotGeneratedAt(),
     liveCrawledSources,
     newJobsAdded,
   };
+}
+
+export async function loadSnapshotAndScore(
+  forceRescore = false,
+  options?: { hoursFilter?: number; liveCrawl?: boolean; onProgress?: (msg: string) => void },
+): Promise<SnapshotResult> {
+  if (activeSnapshotPromise && !forceRescore && !options?.liveCrawl) {
+    return activeSnapshotPromise;
+  }
+  const p = runLoadSnapshotAndScore(forceRescore, options);
+  if (!forceRescore && !options?.liveCrawl) {
+    activeSnapshotPromise = p;
+  }
+  try {
+    return await p;
+  } finally {
+    if (activeSnapshotPromise === p) {
+      activeSnapshotPromise = null;
+    }
+  }
 }
 
 export async function runServerlessLiveScan(

@@ -47,7 +47,14 @@ async function runLocalBrowserOcr(
 ): Promise<string> {
   if (sources.length === 0) return '';
   onProgress?.('טוען מנוע OCR מקומי בעברית ובאנגלית לדפדפן...');
-  const { createWorker } = await import('tesseract.js');
+  const tesseractMod = (await import('tesseract.js')) as {
+    createWorker?: typeof import('tesseract.js').createWorker;
+    default?: { createWorker?: typeof import('tesseract.js').createWorker };
+  };
+  const createWorker = tesseractMod.createWorker || tesseractMod.default?.createWorker;
+  if (!createWorker) {
+    throw new Error('מנוע ה-OCR המקומי בדפדפן לא נטען כראוי.');
+  }
   let pageIdx = 0;
   const totalPages = sources.length;
   const worker = await createWorker(['heb', 'eng'], undefined, {
@@ -77,6 +84,15 @@ async function runLocalBrowserOcr(
   }
 }
 
+function isReadableTextLayer(text: string): boolean {
+  const compact = text.replace(/\s+/g, '');
+  if (compact.length < 30) return false;
+  const replacementCount = (compact.match(/\uFFFD/g) || []).length;
+  if (replacementCount / compact.length > 0.1) return false;
+  const readableChars = (compact.match(/[a-zA-Z0-9\u0590-\u05FF]/g) || []).length;
+  return readableChars >= 20;
+}
+
 export async function extractTextFromCvBrowser(
   file: File,
   ocrFallback?: (file: File, mimeType: string) => Promise<string>,
@@ -100,6 +116,7 @@ export async function extractTextFromCvBrowser(
     }
   } else if (binaryMime === 'application/pdf') {
     let doc: pdfjsLib.PDFDocumentProxy | null = null;
+    let pdfOpenError = '';
     try {
       const buffer = await file.arrayBuffer();
       doc = await pdfjsLib.getDocument({ data: new Uint8Array(buffer) }).promise;
@@ -111,10 +128,12 @@ export async function extractTextFromCvBrowser(
         pages.push(strings.join(' '));
       }
       raw = pages.join('\n');
-    } catch {
+    } catch (err) {
+      pdfOpenError = err instanceof Error ? err.message : String(err);
+      console.warn('[CV PDF] pdf.js getDocument failed:', pdfOpenError);
       raw = '';
     }
-    if (raw.replace(/\s+/g, '').length < 30) {
+    if (!isReadableTextLayer(raw)) {
       if (ocrFallback) {
         onProgress?.('זוהה PDF סרוק / Canva — מפענח באמצעות Gemini AI OCR...');
         try {
@@ -123,10 +142,14 @@ export async function extractTextFromCvBrowser(
           console.warn('[CV OCR] Gemini PDF OCR failed, falling back to local browser OCR:', err);
         }
       }
-      if (raw.replace(/\s+/g, '').length < 30 && doc) {
+      if (!isReadableTextLayer(raw) && doc) {
         onProgress?.('מכין עמודי PDF לפענוח OCR מקומי בדפדפן...');
         const canvases = await renderPdfPagesToCanvases(doc, 4, 2.5);
         raw = await runLocalBrowserOcr(canvases, onProgress);
+      } else if (!isReadableTextLayer(raw) && !doc && !ocrFallback) {
+        throw new Error(
+          `לא הצלחנו לפתוח את קובץ ה-PDF בדפדפן (${pdfOpenError || 'שגיאת קריאה'}). נסה להזין מפתח Gemini API בהגדרות או להעלות DOCX / צילום מסך PNG.`,
+        );
       }
     }
   } else if (

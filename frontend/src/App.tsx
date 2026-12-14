@@ -354,6 +354,31 @@ export function App() {
             setProfile(data.profile);
             setQuestions(data.questions);
             setChat(data.chat);
+            if (getCurrentModeSync() === 'serverless') {
+              setCrawlerRunning(true);
+              setCrawlProgressText('מאתר ומדרג משרות חדשות לפי קורות החיים החדשים...');
+              setRescoreNotice('קורות החיים החדשים נקלטו ונשמרו! הסורק מדרג כעת משרות תואמות ברקע.');
+              void api
+                .syncServerlessAfterCvUpload(hoursFilter, (msg) => setCrawlProgressText(msg))
+                .then(async (snap) => {
+                  await loadAll(hoursFilter);
+                  setRescoreNotice(
+                    `קורות החיים החדשים נקלטו ונסרקו בהצלחה! נמצאו ${snap.jobs.length} משרות תואמות.`,
+                  );
+                })
+                .catch((err) => {
+                  setConnectionError(
+                    err instanceof Error
+                      ? `קורות החיים נשמרו, אך דירוג המשרות ברקע נתקל בשגיאה: ${err.message}`
+                      : 'קורות החיים נשמרו, אך דירוג המשרות ברקע נכשל.',
+                  );
+                })
+                .finally(() => {
+                  setCrawlerRunning(false);
+                  setCrawlProgressText('');
+                });
+              return;
+            }
             if (data.crawlStarted) {
               setCrawlerRunning(true);
               setCrawlProgressText('מאתר משרות חדשות לפי קורות החיים החדשים...');

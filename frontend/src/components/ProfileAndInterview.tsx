@@ -153,20 +153,23 @@ export function ProfileAndInterview({
           className={`dropzone ${dragActive ? 'active' : ''}`}
           onDragOver={(e) => {
             e.preventDefault();
-            setDragActive(true);
+            if (!uploading) setDragActive(true);
           }}
           onDragLeave={() => setDragActive(false)}
           onDrop={(e) => {
             e.preventDefault();
             setDragActive(false);
+            if (uploading) return;
             const f = e.dataTransfer.files?.[0];
             if (f) void handleFile(f);
           }}
-          onClick={() => fileInputRef.current?.click()}
+          onClick={() => {
+            if (!uploading) fileInputRef.current?.click();
+          }}
           role="button"
           tabIndex={0}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
+            if (!uploading && (e.key === 'Enter' || e.key === ' ')) {
               e.preventDefault();
               fileInputRef.current?.click();
             }
@@ -177,9 +180,10 @@ export function ProfileAndInterview({
             type="file"
             accept=".pdf,.docx,.txt,.md,.png,.jpg,.jpeg,.webp"
             className="visually-hidden"
+            onClick={(e) => e.stopPropagation()}
             onChange={(e) => {
               const f = e.target.files?.[0];
-              if (f) void handleFile(f);
+              if (f && !uploading) void handleFile(f);
             }}
           />
           <FileUp size={32} style={{ color: 'var(--brand)', marginBottom: '0.5rem' }} />

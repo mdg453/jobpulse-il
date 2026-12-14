@@ -16,10 +16,13 @@ import type {
 import {
   applyBatchServerless,
   bulkAnswerServerless,
+  getLastSnapshotGeneratedAt,
   getPackServerless,
   getServerlessGeminiKey,
   getServerlessProfileBundle,
   getServerlessSettings,
+  getStoredServerlessRuns,
+  getStoredServerlessSources,
   listJobsServerless,
   loadSnapshotAndScore,
   preparePackServerless,
@@ -41,6 +44,7 @@ export type AppMode = 'backend' | 'serverless';
 let resolvedMode: AppMode | null = null;
 let unreachableBackendUrl: string | null = null;
 let lastSyncedServerlessHours = 0;
+let initialSnapshotLoaded = false;
 
 export function getUnreachableBackendUrl(): string | null {
   return unreachableBackendUrl;
@@ -187,7 +191,12 @@ export const api = {
       }>('/api/health');
     }
 
-    const snap = await loadSnapshotAndScore(false);
+    let generatedAt = getLastSnapshotGeneratedAt();
+    if (!initialSnapshotLoaded) {
+      const snap = await loadSnapshotAndScore(false);
+      initialSnapshotLoaded = true;
+      generatedAt = snap.generatedAt;
+    }
     const { profile } = getServerlessProfileBundle();
     const settings = getServerlessSettings();
     return {
@@ -195,7 +204,7 @@ export const api = {
       hasProfile: Boolean(profile),
       hasGeminiKey: settings.hasGeminiKey,
       crawlerRunning: false,
-      lastCrawlAt: snap.generatedAt,
+      lastCrawlAt: generatedAt,
       authRequired: false,
     };
   },
@@ -228,8 +237,15 @@ export const api = {
       }>('/api/profile/upload-cv', { method: 'POST', body: fd });
     }
     const res = await uploadCvServerless(file, onProgress);
-    await loadSnapshotAndScore(true);
+    lastSyncedServerlessHours = 0;
     return res;
+  },
+
+  syncServerlessAfterCvUpload: async (hours = 24, onProgress?: (msg: string) => void) => {
+    const snap = await loadSnapshotAndScore(true, { hoursFilter: hours, onProgress });
+    initialSnapshotLoaded = true;
+    lastSyncedServerlessHours = Math.max(lastSyncedServerlessHours, hours || 24);
+    return snap;
   },
 
   resetHistoryAndRescan: async () => {
@@ -307,6 +323,7 @@ export const api = {
     const targetHours = params.hours ?? 24;
     if (targetHours === 0 || targetHours > lastSyncedServerlessHours) {
       await loadSnapshotAndScore(false, { hoursFilter: targetHours });
+      initialSnapshotLoaded = true;
       lastSyncedServerlessHours = targetHours === 0 ? 168 : Math.max(lastSyncedServerlessHours, targetHours);
     }
     return { jobs: listJobsServerless(targetHours) };
@@ -395,7 +412,12 @@ export const api = {
     if (mode === 'backend') {
       return apiFetch<{ running: boolean; runs: CrawlRun[] }>('/api/crawl/runs');
     }
+    const stored = getStoredServerlessRuns();
+    if (stored.length > 0 || initialSnapshotLoaded) {
+      return { running: false, runs: stored };
+    }
     const snap = await loadSnapshotAndScore(false);
+    initialSnapshotLoaded = true;
     return { running: false, runs: snap.runs };
   },
 
@@ -404,7 +426,12 @@ export const api = {
     if (mode === 'backend') {
       return apiFetch<{ sources: CompanySource[] }>('/api/sources');
     }
+    const stored = getStoredServerlessSources();
+    if (stored.length > 0 || initialSnapshotLoaded) {
+      return { sources: stored };
+    }
     const snap = await loadSnapshotAndScore(false);
+    initialSnapshotLoaded = true;
     return { sources: snap.sources };
   },
 
